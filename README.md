@@ -76,17 +76,17 @@ Fast transcription, translation, Roman Hinglish output, word-level waveform sync
 
 ### 02 · Animate — `.mogrt` Templates & `.prtextstyle` Auto-Apply
 
-Import animated **`.mogrt`** templates (Premiere or After Effects) and native Premiere **`.prtextstyle`** presets. Preview typography or hover animations, organize presets with smart filters and custom `#tags`, and automatically place styled captions onto your timeline after transcription.
+Import animated **`.mogrt`** templates (Premiere or After Effects) and native Premiere **`.prtextstyle`** presets. Drag **`.mogrt`** templates straight onto the timeline (or double-click to insert at the playhead), filter between **MOGRTs** and **Text Styles**, and automatically place styled captions after transcription.
 
 <table align="center">
   <tr>
     <td align="center" valign="top" width="50%">
       <img src="docs/screenshots/07-animate-mogrt.png" width="310" alt="Animate tab MOGRT library and timeline placement"><br>
-      <sub><b>MOGRT Library, Filters &amp; Timeline Placement</b><br>Search &amp; smart filters (<code>MOGRTs</code>, <code>Styles</code>, <code>After Effects</code>, <code>Premiere</code>, custom tags), multi-field splitting, Upper/Middle/Lower/Default positioning, vertical height slider, case transform, auto-fit, and overlap clamping.</sub>
+      <sub><b>MOGRT Library, Drag-and-Drop &amp; Timeline Placement</b><br>Compact search &amp; <b>MOGRTs / Text Styles</b> filters, drag-and-drop &amp; double-click playhead insert for <code>.mogrt</code>s, multi-field splitting, Upper/Middle/Lower/Default positioning, vertical height slider, case transform, auto-fit, and overlap clamping.</sub>
     </td>
     <td align="center" valign="top" width="50%">
       <img src="docs/screenshots/08-animate-style.png" width="310" alt="Animate tab prtextstyle preview and auto-apply"><br>
-      <sub><b><code>.prtextstyle</code> Typographic Preview &amp; Auto-Apply</b><br>Reads font, weight, fill &amp; stroke directly from <code>.prtextstyle</code> files (or custom preview images), renders styled timeline captions automatically on Transcribe, and imports styles into <code>99 openCaption / Text Styles</code>.</sub>
+      <sub><b><code>.prtextstyle</code> Typographic Preview &amp; Auto-Apply</b><br>Reads font, weight, fill &amp; stroke directly from <code>.prtextstyle</code> files (or custom preview images), bakes actual cue text on timeline captions automatically on Transcribe, and imports styles into <code>99 openCaption / Text Styles</code>.</sub>
     </td>
   </tr>
 </table>
@@ -221,7 +221,7 @@ Generated `.srt` files are saved to `%APPDATA%\CaptionAI\captions\`, imported in
 
 1. Switch to **02 · Animate** and click **`+ .mogrt…`** or **`+ .prtextstyle…`** to build your reusable preset library (`%APPDATA%\CaptionAI\mogrts` and `%APPDATA%\CaptionAI\styles`).
 2. Browse cards with **live hover previews** (`.mogrt` embedded thumbnails/MP4s or simulated text, and live typographic font/fill/stroke tiles for `.prtextstyle` — plus optional custom **`Preview img…`** images).
-3. Filter by **Search**, **All / MOGRTs / Styles / After Effects / Premiere / 1 Text / Multi-Text**, or assign **custom `#category` tags**.
+3. Filter quickly with **Search** and **MOGRTs** / **Text Styles** toggle pills, or drag any **`.mogrt`** straight to the timeline (double-click to insert at the playhead).
 4. Configure timeline placement:
    - **Video track**: `Auto (empty track)` or explicit `V1`–`V6`.
    - **Screen position**: `Upper`, `Middle`, `Lower`, template `Default`, and exact **Vertical height (`8–92%`)**.
@@ -306,15 +306,16 @@ extension/
   js/gemini.js             Gemini REST + Interactions word-timing requests + retries
   js/srt.js                Word-envelope alignment, wrapping, SRT build & parse
   js/mogrt.js              .mogrt & .prtextstyle parser, preview extractor & styled MOGRT builder
-  js/animate.js            Animate tab library, filters, categories, previews & timeline placement
+  js/animate.js            Animate tab library, filters, MOGRT drag-and-drop & timeline placement
   js/editor.js             Editor tab: cues, AI spell check, remove/replace rules, SRT/TXT I/O
   js/ambient.js            Interactive ASCII creature & paper airplane canvas engine
+  js/select.js             Theme-matched dropdown overlays supporting Liquid Glass & all palettes
   js/theme.js              8 palettes, custom theme derivation, corners, motion & glass
   js/roman.js              Devanagari → Roman Hinglish pass
   js/translate.js          Target-language translation pass
   js/proofread.js          AI spell-check pass
   js/update.js             GitHub Releases check & SHA-256 verified self-updater
-  js/app.js                Pipeline orchestrator & UI wiring
+  js/app.js                Pipeline orchestrator, retention cleanup & panel navigation guards
   jsx/host.jsx             ES3 ExtendScript: clip scan, SRT import, caption & MOGRT placement
   jsx/json2.js             ES3 JSON polyfill
   tools/ffmpeg/            Bundled ffmpeg.exe
@@ -344,7 +345,7 @@ node --check extension/js/*.js
 node .\tests\updater.test.js
 
 # Build signed .zxp + openCaption.zip + SHA256SUMS.txt into dist\
-powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.13.1
+powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version 1.13.2
 ```
 
 - Edits to `index.html`, `css/`, and `js/` take effect by closing and reopening the panel (`localhost:7777` exposes CEP DevTools); edits to `jsx/host.jsx` reload automatically or on Premiere restart and must stay ES3-compatible.

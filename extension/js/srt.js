@@ -38,9 +38,9 @@ var Srt = (function () {
 
   function cleanText(text) {
     return String(text || '')
-      .replace(/\r/g, ' ')
-      .replace(/\n+/g, ' ')
-      .replace(/[ \t]+/g, ' ')
+      .replace(/[\r\n\t\f\v\u00A0\u1680\u2000-\u200B\u202F\u205F\u3000\ufeff]+/g, ' ')
+      .replace(/([A-Za-z\u00C0-\u024F\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF][,;?!\u0964\u0965\u2026\u2014])(?=[A-Za-z\u00C0-\u024F\u0900-\u097F\u3040-\u30FF\u4E00-\u9FFF])/g, '$1 ')
+      .replace(/ +/g, ' ')
       .replace(/^\s*-\s*\[\s*\]\s*/, '')   // strip stray "[ ]" markers
       .trim();
   }
@@ -138,34 +138,53 @@ var Srt = (function () {
    * where possible, so a sentence is not chopped mid-phrase.
    */
   function splitLongCues(cues, wordsPerLine, maxLines) {
-    var per = Math.max(1, Number(wordsPerLine) || 2);
-    var lines = Math.max(1, Number(maxLines) || 1);
+    var layout = clampLayout(wordsPerLine, maxLines);
+    var per = layout.per;
+    var lines = layout.lines;
     var limit = per * lines;
     var result = [];
 
     for (var i = 0; i < cues.length; i++) {
       var cue = cues[i];
-      var words = cue.text.split(' ').filter(Boolean);
-      if (words.length <= limit) { result.push(cue); continue; }
+      var words = cleanText(cue.text).split(' ').filter(Boolean);
+      if (!words.length) continue;
+      if (words.length <= limit) {
+        result.push({ start: cue.start, end: cue.end, text: words.join(' ') });
+        continue;
+      }
 
       var groups = Math.ceil(words.length / limit);
       var sizes = snapSizes(words, evenSizes(words.length, groups), limit);
 
-      var span = Math.max(0.3, cue.end - cue.start);
-      var totalWords = words.length;
+      var minSub = 0.05;
+      var span = Math.max(sizes.length * minSub, cue.end - cue.start);
+      var extra = Math.max(0, span - sizes.length * minSub);
+      var weights = [];
+      var totalWeight = 0;
       var at = 0;
-      var spoken = 0;
+      var g;
+      for (g = 0; g < sizes.length; g++) {
+        var gw = 0;
+        for (var j = 0; j < sizes[g]; j++) gw += wordWeight(words[at + j]);
+        gw = Math.max(0.5, gw);
+        weights.push(gw);
+        totalWeight += gw;
+        at += sizes[g];
+      }
 
-      for (var g = 0; g < sizes.length; g++) {
-        var start = cue.start + (spoken / totalWords) * span;
-        spoken += sizes[g];
+      at = 0;
+      var cursorTime = cue.start;
+      for (g = 0; g < sizes.length; g++) {
+        var sliceDur = minSub + (totalWeight > 0 ? extra * (weights[g] / totalWeight) : extra / sizes.length);
+        var start = cursorTime;
         var end = (g === sizes.length - 1)
-          ? cue.end
-          : cue.start + (spoken / totalWords) * span;
+          ? Math.max(cue.start + span, start + minSub)
+          : start + sliceDur;
+        cursorTime = end;
 
         result.push({
           start: start,
-          end: Math.max(end, start + 0.05),
+          end: Math.max(end, start + minSub),
           text: words.slice(at, at + sizes[g]).join(' ')
         });
         at += sizes[g];
@@ -505,7 +524,32 @@ var Srt = (function () {
         end = Math.min(end, duration);
       }
       if (end - start < 0.02) end = start + 0.02;
-      list.push({ start: start, end: end, text: text });
+
+      var tokens = text.split(' ').filter(Boolean);
+      if (tokens.length <= 1) {
+        list.push({ start: start, end: end, text: text });
+      } else {
+        /* Keep every token an atomic single word so a multi-word word_info
+           annotation can never overflow the user's wordsPerLine limit. */
+        var span = Math.max(tokens.length * 0.02, end - start);
+        var weights = [];
+        var totalWeight = 0;
+        var ti;
+        for (ti = 0; ti < tokens.length; ti++) {
+          var wt = wordWeight(tokens[ti]);
+          weights.push(wt);
+          totalWeight += wt;
+        }
+        var acc = 0;
+        for (ti = 0; ti < tokens.length; ti++) {
+          var ts = start + (acc / totalWeight) * span;
+          acc += weights[ti];
+          var te = (ti === tokens.length - 1)
+            ? Math.max(end, ts + 0.02)
+            : start + (acc / totalWeight) * span;
+          list.push({ start: ts, end: Math.max(ts + 0.02, te), text: tokens[ti] });
+        }
+      }
     }
     if (!list.length) return [];
     list.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
@@ -564,7 +608,11 @@ var Srt = (function () {
     var layout = clampLayout(opts.wordsPerLine, opts.maxLines);
     var per = layout.per;
     var lines = layout.lines;
-    var list = cueList(cues, opts.totalDuration);
+    var duration = (typeof opts.totalDuration === 'number' && opts.totalDuration > 0)
+      ? opts.totalDuration
+      : null;
+    var list = cueList(cues, duration);
+    list = splitLongCues(list, per, lines);
 
     for (var i = 1; i < list.length; i++) {
       var prev = list[i - 1];
@@ -572,9 +620,17 @@ var Srt = (function () {
       if (prev.end > cur.start - 0.02) {
         prev.end = Math.max(prev.start + 0.05, cur.start - 0.02);
       }
+      if (cur.start < prev.end) {
+        cur.start = prev.end;
+      }
+      if (cur.end <= cur.start) cur.end = cur.start + 0.05;
     }
 
     list.forEach(function (c) {
+      if (duration) {
+        c.start = Math.min(c.start, Math.max(0, duration - 0.05));
+        c.end = Math.min(Math.max(c.end, c.start + 0.05), duration);
+      }
       c.lines = wrapLines(c.text, per, lines);
     });
     return list;
@@ -582,8 +638,9 @@ var Srt = (function () {
 
   function normalize(cues, opts) {
     opts = opts || {};
-    var wordsPerLine = opts.wordsPerLine || 2;
-    var maxLines = opts.maxLines || 1;
+    var layout = clampLayout(opts.wordsPerLine, opts.maxLines);
+    var wordsPerLine = layout.per;
+    var maxLines = layout.lines;
     var total = opts.totalDuration;
 
     var list = tidy(cues, total);

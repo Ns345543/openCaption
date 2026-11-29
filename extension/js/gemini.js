@@ -638,13 +638,13 @@ var Gemini = (function () {
     }
     if (language === 'Hinglish') {
       return [
-        'Write every caption in natural Hinglish — Hindi in Roman (Latin) letters, the way Hindi speakers type.',
-        'If the speech is Hindi or Hindi-English code-switching, transliterate it; do not translate it into English.',
+        'Write every caption in natural Hinglish — Hindi in Roman (Latin) letters mixed cleanly with any English words spoken, the way fluent bilingual Indian speakers write.',
+        'If the speech is Hindi or Hindi-English code-switching, preserve the speaker\'s exact Hindi and English mix; do not translate Hindi parts into English.',
         'If the speech is in another language, translate it into Hindi and write that translation in Roman letters.',
         'NEVER output Devanagari or any other non-Latin script.',
-        'Keep words the speaker actually says in English spelled normally (project, meeting, deadline, Friday).',
-        'Spell Hindi words the way Indian speakers type them: hai, nahi, kya, matlab, thoda, bahut, karenge, samajh.',
-        'Example: the Hindi sentence meaning "today we will discuss the new project" becomes "aaj hum naya project discuss karenge".'
+        'Every word the speaker says in English (including tech, creator, and everyday English words such as video, project, meeting, deadline, subscribe, important, editing, timeline, software, computer, mobile, camera, channel, update, download, install, already, actually, Friday) MUST use exact standard English dictionary spelling — never phonetic respellings like "vedio", "subcribe", "importent", "chennal", "camra", "apdate".',
+        'Spell Hindi words in full, natural, accurate Roman Hinglish spelling: hai, hain, nahi, kya, matlab, thoda, bahut, subah, achha, samajh, karenge, karna, raha, rahi, kyunki, isliye, chahiye, humara, tumhara, bilkul, zaroor. Never use clipped SMS shorthand like "nhi", "krna", "bht", "rha", and never swap vowels like "subha" or "acha".',
+        'Example: the Hindi sentence meaning "today we will edit this important video" becomes "aaj hum yeh important video edit karenge".'
       ].join(' ');
     }
 

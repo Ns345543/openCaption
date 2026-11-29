@@ -23,7 +23,12 @@ var Proofread = (function () {
     if (!language || language === 'auto') {
       keep = 'Keep every line in the language and script it is already written in.';
     } else if (language === 'Hinglish') {
-      keep = 'The captions are Roman Hinglish: Hindi words in Latin letters, English words spelled normally. Keep them Roman; never switch to Devanagari.';
+      keep = [
+        'The captions are Roman Hinglish (Hindi words written in Latin letters mixed with English words).',
+        'Keep them strictly in Latin letters — never output Devanagari script and never translate Hindi words into English.',
+        'Every spoken English word MUST have exact standard English dictionary spelling (for example: "vedio" -> "video", "subcribe" -> "subscribe", "importent" -> "important", "chennal" -> "channel", "camra" -> "camera", "softwere" -> "software", "editting" -> "editing", "timline" -> "timeline", "apdate" -> "update", "alredy" -> "already").',
+        'Every Hindi word MUST use full, standard natural Roman Hinglish spelling (for example: "subha" -> "subah", "acha" -> "achha", "nhi" -> "nahi", "krna" -> "karna", "krenge" -> "karenge", "bht" -> "bahut", "rha" -> "raha", "kyuki" -> "kyunki", "islye" -> "isliye", "mtlb" -> "matlab").'
+      ].join(' ');
     } else {
       keep = 'The captions are ' + language + '. Keep that language and its script; do not translate.';
     }

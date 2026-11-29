@@ -219,34 +219,23 @@
             <div class="mogrt-selected-info">
               <div class="mogrt-selected-name" id="mogrtSelectedName">—</div>
               <div class="mogrt-selected-meta" id="mogrtSelectedMeta">—</div>
+              <button class="pill-btn style-preview-pill hidden" id="stylePreviewBtn" type="button" title="Attach a PNG/JPG preview image for this text style">Preview img…</button>
             </div>
-          </div>
-
-          <div class="cat-assign-row">
-            <select class="cat-select" id="assetCatSelect" aria-label="Category"></select>
-            <button class="pill-btn hidden" id="stylePreviewBtn" type="button" title="Attach a PNG/JPG preview image for this text style">Preview img…</button>
-            <button class="pill-btn hidden" id="catDelBtn" type="button" title="Delete selected custom category">Del tag</button>
-          </div>
-
-          <div class="cat-new-row hidden" id="catNewRow">
-            <input id="catNewInput" type="text" maxlength="24" placeholder="New category name…" spellcheck="false" autocomplete="off" />
-            <button class="btn sm primary" id="catNewSave" type="button">Add</button>
-            <button class="btn sm ghost" id="catNewCancel" type="button">Cancel</button>
           </div>
         </div>
 
         <div class="mogrt-filters hidden" id="mogrtFiltersWrap">
           <label class="field mogrt-filter-field" id="mogrtSearchWrap">
-            <input id="mogrtSearch" type="text" placeholder="Search MOGRTs, styles, categories…"
+            <input id="mogrtSearch" type="text" placeholder="Search MOGRTs & styles…"
                    spellcheck="false" autocomplete="off" />
           </label>
-          <div class="filter-bar" id="mogrtFilterBar" role="tablist" aria-label="Filter by category or type"></div>
+          <div class="filter-bar" id="mogrtFilterBar" role="tablist" aria-label="Filter by type"></div>
         </div>
 
         <div class="mogrt-grid" id="mogrtGrid" role="radiogroup" aria-label="Imported text MOGRTs and styles"></div>
         <div class="mogrt-empty hidden" id="mogrtEmptyHint">
           <p class="soon-title" id="mogrtEmptyTitle">Nothing imported yet</p>
-          <p class="hint tight" id="mogrtEmptyBody">Click <strong>+ .mogrt…</strong> or <strong>+ .prtextstyle…</strong> to add caption presets. Hover any card to preview.</p>
+          <p class="hint tight" id="mogrtEmptyBody">Click <strong>+ .mogrt…</strong> or <strong>+ .prtextstyle…</strong> to add caption presets. Drag any MOGRT onto the timeline or double-click to insert at the playhead.</p>
         </div>
       </section>
 
@@ -634,6 +623,23 @@
           </label>
         </div>
 
+        <div class="field">
+          <span>Auto-delete old subtitles</span>
+          <div class="row">
+            <select id="subtitleRetention" aria-label="Auto-delete old subtitles">
+              <option value="0">Off (keep forever)</option>
+              <option value="1">Older than 1 day</option>
+              <option value="7">Older than 1 week (7 days)</option>
+              <option value="14">Older than 2 weeks (14 days)</option>
+              <option value="30">Older than 30 days</option>
+              <option value="60">Older than 60 days</option>
+              <option value="90">Older than 90 days</option>
+            </select>
+            <button id="cleanSubtitlesNow" class="btn sm ghost" type="button" title="Clear all saved subtitle files in Captions, edits, and transcripts now">Clean now</button>
+          </div>
+          <p class="hint tight" id="retentionHint">Auto-deletes subtitle files older than the selected limit on startup and after generating. Clean now clears all saved subtitle files immediately.</p>
+        </div>
+
         <div class="row wrap">
           <button id="openDataFolder" class="btn sm ghost">Data folder</button>
           <button id="openCaptionFolder" class="btn sm ghost">Captions folder</button>
@@ -665,6 +671,7 @@
 <script src="js/proofread.js"></script>
 <script src="js/update.js"></script>
 <script src="js/ambient.js"></script>
+<script src="js/select.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>

@@ -126,8 +126,14 @@ var Premiere = (function () {
     prepareMogrtTrack: function (opts) {
       return call('prepareMogrtTrack', opts);
     },
+    placeMogrtAtPlayhead: function (opts) {
+      return call('placeMogrtAtPlayhead', opts);
+    },
     applyMogrtCue: function (opts) {
       return call('applyMogrtCue', opts);
+    },
+    applyMogrtCueBatch: function (opts) {
+      return call('applyMogrtCueBatch', opts);
     }
   };
 })();

@@ -20,6 +20,8 @@ var Config = (function () {
   var DATA_DIR = path.join(NODE.appData, 'CaptionAI');
   var CONFIG_FILE = path.join(DATA_DIR, 'config.json');
   var CAPTION_DIR = path.join(DATA_DIR, 'captions');
+  var EDIT_DIR = path.join(DATA_DIR, 'edits');
+  var TRANSCRIPT_DIR = path.join(DATA_DIR, 'transcripts');
   var TEMP_DIR = path.join(NODE.os.tmpdir(), 'CaptionAI');
 
   var XOR_KEY = 'caption-ai-local-v1';
@@ -64,6 +66,7 @@ var Config = (function () {
     chunkSec: 30,
     concurrency: 3,
     silenceDb: -35,
+    subtitleRetentionDays: 0,
     theme: 'mono',
     customTheme: null,
     roundedCorners: false,
@@ -225,6 +228,9 @@ var Config = (function () {
     merged.uiMotion = merged.uiMotion !== false;
     merged.liquidGlass = !!merged.liquidGlass;
 
+    var retDays = Math.round(Number(merged.subtitleRetentionDays));
+    merged.subtitleRetentionDays = (isFinite(retDays) && retDays > 0) ? Math.min(3650, retDays) : 0;
+
     merged.configVersion = CONFIG_VERSION;
 
     return merged;
@@ -287,16 +293,74 @@ var Config = (function () {
            p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
   }
 
+  function cleanupOldSubtitles(days, opts) {
+    opts = opts || {};
+    var clearAll = !!opts.all;
+    var d = Math.round(Number(days));
+    if (!clearAll && (!isFinite(d) || d <= 0)) {
+      return { ok: true, removed: 0, freedBytes: 0 };
+    }
+
+    var nowMs = (typeof opts.nowMs === 'number' && isFinite(opts.nowMs)) ? opts.nowMs : Date.now();
+    var cutoff = clearAll ? Infinity : (nowMs - d * 86400000);
+    var keepMap = {};
+    var keep = Array.isArray(opts.keepPaths) ? opts.keepPaths : [];
+    for (var k = 0; k < keep.length; k++) {
+      if (keep[k]) keepMap[path.resolve(String(keep[k])).toLowerCase()] = true;
+    }
+
+    var dirs = [CAPTION_DIR, EDIT_DIR, TRANSCRIPT_DIR];
+    var removed = 0;
+    var freedBytes = 0;
+
+    for (var di = 0; di < dirs.length; di++) {
+      var dir = dirs[di];
+      if (!dir) continue;
+      var names;
+      try {
+        if (!fs.existsSync(dir)) continue;
+        names = fs.readdirSync(dir);
+      } catch (eDir) { continue; }
+
+      for (var fi = 0; fi < names.length; fi++) {
+        var name = names[fi];
+        if (!name || name.charAt(0) === '.') continue;
+        if (!/\.(srt|txt|vtt)$/i.test(name)) continue;
+
+        var full = path.join(dir, name);
+        if (keepMap[path.resolve(full).toLowerCase()]) continue;
+
+        try {
+          var st = fs.statSync(full);
+          if (!st || (typeof st.isFile === 'function' && !st.isFile())) continue;
+          var mtime = (typeof st.mtimeMs === 'number' && isFinite(st.mtimeMs))
+            ? st.mtimeMs
+            : (st.mtime && typeof st.mtime.getTime === 'function' ? st.mtime.getTime() : 0);
+          if (clearAll || (mtime > 0 && mtime < cutoff)) {
+            fs.unlinkSync(full);
+            removed++;
+            freedBytes += Number(st.size) || 0;
+          }
+        } catch (eFile) { /* ignore locked or removed files */ }
+      }
+    }
+
+    return { ok: true, removed: removed, freedBytes: freedBytes };
+  }
+
   return {
     ok: true,
     DEFAULTS: DEFAULTS,
     DATA_DIR: DATA_DIR,
     CONFIG_FILE: CONFIG_FILE,
     CAPTION_DIR: CAPTION_DIR,
+    EDIT_DIR: EDIT_DIR,
+    TRANSCRIPT_DIR: TRANSCRIPT_DIR,
     TEMP_DIR: TEMP_DIR,
     ensureDirs: ensureDirs,
     load: load,
     save: save,
+    cleanupOldSubtitles: cleanupOldSubtitles,
     sanitizeName: sanitizeName,
     timestamp: timestamp
   };

@@ -1,12 +1,7 @@
 /*
  * animate.js — unified user-imported text MOGRT & .prtextstyle library,
- * smart/custom category filtering, preview cards, and timeline automation.
- *
- * - Text MOGRTs (.mogrt): placed cue-by-cue onto a video track with text
- *   injection, multi-field splitting/pairing, and auto-fit/positioning.
- * - Text Styles (.prtextstyle): previewed cleanly (embedded/attached raster
- *   or typographic style tile) and auto-imported into Premiere's Project bin
- *   ('99 openCaption / Text Styles') when captions are generated.
+ * MOGRT/Text-Style toggle filtering, preview cards, CEP drag-and-drop for
+ * .mogrt templates onto Premiere's timeline, and caption track automation.
  */
 var Animate = (function () {
   'use strict';
@@ -26,9 +21,7 @@ var Animate = (function () {
     replaceExisting: true,
     autoApply: false,
     autoStyleOnTranscribe: true,
-    activeFilter: 'all',
-    customCategories: [],
-    itemCategories: {}
+    activeFilter: 'all'
   };
 
   var POS_PRESETS = { upper: 18, middle: 50, lower: 82 };
@@ -53,9 +46,7 @@ var Animate = (function () {
     if (!cfg) cfg = {};
     for (var k in DEFAULTS) {
       if (Object.prototype.hasOwnProperty.call(DEFAULTS, k) && cfg[k] === undefined) {
-        if (Array.isArray(DEFAULTS[k])) cfg[k] = [];
-        else if (DEFAULTS[k] && typeof DEFAULTS[k] === 'object') cfg[k] = {};
-        else cfg[k] = DEFAULTS[k];
+        cfg[k] = DEFAULTS[k];
       }
     }
     cfg.paramIndex = Math.max(0, Math.round(Number(cfg.paramIndex) || 0));
@@ -76,11 +67,11 @@ var Animate = (function () {
       else if (cfg.selectedPath) cfg.activeMode = 'mogrt';
       else cfg.activeMode = '';
     }
-    if (!cfg.activeFilter || typeof cfg.activeFilter !== 'string') cfg.activeFilter = 'all';
-    if (!Array.isArray(cfg.customCategories)) cfg.customCategories = [];
-    if (!cfg.itemCategories || typeof cfg.itemCategories !== 'object' || Array.isArray(cfg.itemCategories)) {
-      cfg.itemCategories = {};
+    if (cfg.activeFilter !== 'kind:mogrt' && cfg.activeFilter !== 'kind:style') {
+      cfg.activeFilter = 'all';
     }
+    delete cfg.customCategories;
+    delete cfg.itemCategories;
   }
 
   function syncRange(el) {
@@ -119,15 +110,6 @@ var Animate = (function () {
       ui.progressTrack.classList.toggle('done', p >= 100);
     }
     if (ui.progressLabel && label !== undefined) ui.progressLabel.textContent = label;
-  }
-
-  function itemKey(item) {
-    return item ? String(item.path || '').toLowerCase() : '';
-  }
-
-  function categoryOf(item) {
-    var key = itemKey(item);
-    return (key && cfg.itemCategories && cfg.itemCategories[key]) ? String(cfg.itemCategories[key]) : '';
   }
 
   function hasHeavyGpuFx(item) {
@@ -307,47 +289,19 @@ var Animate = (function () {
     var kind = item.kind || 'mogrt';
     if (filterKey === 'kind:mogrt') return kind === 'mogrt';
     if (filterKey === 'kind:style') return kind === 'style';
-    if (filterKey === 'app:ae') return kind === 'mogrt' && item.authorApp === 'After Effects';
-    if (filterKey === 'app:pr') return kind === 'mogrt' && item.authorApp === 'Premiere';
-    if (filterKey === 'fields:1') return kind === 'mogrt' && (item.textFields || []).length === 1;
-    if (filterKey === 'fields:multi') return kind === 'mogrt' && (item.textFields || []).length > 1;
-    if (filterKey.indexOf('cat:') === 0) {
-      return categoryOf(item).toLowerCase() === filterKey.slice(4).toLowerCase();
-    }
     return true;
   }
 
   function buildFilterDefinitions() {
-    var defs = [{ key: 'all', label: 'All' }];
-    var mogrts = 0, styles = 0, ae = 0, pr = 0, f1 = 0, fMulti = 0;
+    var mogrts = 0, styles = 0;
     library.forEach(function (it) {
-      if ((it.kind || 'mogrt') === 'style') {
-        styles++;
-      } else {
-        mogrts++;
-        if (it.authorApp === 'After Effects') ae++;
-        else pr++;
-        var fc = (it.textFields || []).length;
-        if (fc === 1) f1++;
-        else if (fc > 1) fMulti++;
-      }
+      if ((it.kind || 'mogrt') === 'style') styles++;
+      else mogrts++;
     });
-    if (mogrts > 0 && styles > 0) {
-      defs.push({ key: 'kind:mogrt', label: 'MOGRTs' });
-      defs.push({ key: 'kind:style', label: 'Styles' });
-    } else if (styles > 0) {
-      defs.push({ key: 'kind:style', label: 'Styles' });
-    }
-    if (ae > 0) defs.push({ key: 'app:ae', label: 'After Effects' });
-    if (pr > 0) defs.push({ key: 'app:pr', label: 'Premiere' });
-    if (f1 > 0 && fMulti > 0) {
-      defs.push({ key: 'fields:1', label: '1 Text' });
-      defs.push({ key: 'fields:multi', label: 'Multi-Text' });
-    }
-    (cfg.customCategories || []).forEach(function (cat) {
-      defs.push({ key: 'cat:' + cat, label: cat, isCustom: true });
-    });
-    return defs;
+    return [
+      { key: 'kind:mogrt', label: 'MOGRTs', count: mogrts },
+      { key: 'kind:style', label: 'Text Styles', count: styles }
+    ];
   }
 
   function renderFilterBar() {
@@ -356,27 +310,24 @@ var Animate = (function () {
     }
     if (!ui.filterBar) return;
 
-    var defs = buildFilterDefinitions();
-    var hasActive = defs.some(function (d) { return d.key === cfg.activeFilter; });
-    if (!hasActive) cfg.activeFilter = 'all';
+    if (cfg.activeFilter !== 'kind:mogrt' && cfg.activeFilter !== 'kind:style') {
+      cfg.activeFilter = 'all';
+    }
 
+    var defs = buildFilterDefinitions();
     ui.filterBar.innerHTML = '';
     defs.forEach(function (d) {
-      var cnt = 0;
-      for (var i = 0; i < library.length; i++) {
-        if (matchesFilter(library[i], d.key)) cnt++;
-      }
-      if (!cnt && d.key !== 'all' && !d.isCustom) return;
-
+      var active = d.key === cfg.activeFilter;
       var chip = document.createElement('button');
       chip.type = 'button';
-      chip.className = 'filter-chip' + (d.key === cfg.activeFilter ? ' active' : '') + (d.isCustom ? ' is-custom' : '');
+      chip.className = 'filter-chip' + (active ? ' active' : '');
       chip.setAttribute('role', 'tab');
-      chip.setAttribute('aria-selected', d.key === cfg.activeFilter ? 'true' : 'false');
+      chip.setAttribute('aria-selected', active ? 'true' : 'false');
       chip.setAttribute('data-filter', d.key);
-      chip.textContent = d.label + ' (' + cnt + ')';
+      chip.textContent = d.label + ' (' + d.count + ')';
+      chip.title = active ? ('Showing only ' + d.label + ' — click again to show all') : ('Filter by ' + d.label);
       chip.addEventListener('click', function () {
-        cfg.activeFilter = d.key;
+        cfg.activeFilter = (cfg.activeFilter === d.key) ? 'all' : d.key;
         renderFilterBar();
         renderSelected();
         renderGrid();
@@ -384,45 +335,6 @@ var Animate = (function () {
       });
       ui.filterBar.appendChild(chip);
     });
-  }
-
-  function renderCategoryPicker(item) {
-    if (!ui.catSelect) return;
-    ui.catSelect.innerHTML = '';
-
-    var noneOpt = document.createElement('option');
-    noneOpt.value = '';
-    noneOpt.textContent = 'No category';
-    ui.catSelect.appendChild(noneOpt);
-
-    (cfg.customCategories || []).forEach(function (cat) {
-      var opt = document.createElement('option');
-      opt.value = cat;
-      opt.textContent = 'Tag: ' + cat;
-      ui.catSelect.appendChild(opt);
-    });
-
-    var newOpt = document.createElement('option');
-    newOpt.value = '__new__';
-    newOpt.textContent = '+ New category…';
-    ui.catSelect.appendChild(newOpt);
-
-    var curCat = item ? categoryOf(item) : '';
-    if (curCat && (cfg.customCategories || []).indexOf(curCat) < 0) {
-      cfg.customCategories.push(curCat);
-      var extraOpt = document.createElement('option');
-      extraOpt.value = curCat;
-      extraOpt.textContent = 'Tag: ' + curCat;
-      ui.catSelect.insertBefore(extraOpt, newOpt);
-    }
-    ui.catSelect.value = curCat;
-
-    var customActiveTag = (cfg.activeFilter && cfg.activeFilter.indexOf('cat:') === 0) ? cfg.activeFilter.slice(4) : '';
-    var delTarget = curCat || customActiveTag;
-    if (ui.catDelBtn) {
-      ui.catDelBtn.classList.toggle('hidden', !delTarget);
-      ui.catDelBtn.title = delTarget ? ('Delete custom category "' + delTarget + '"') : '';
-    }
   }
 
   var premiereAppPath = '';
@@ -493,21 +405,21 @@ var Animate = (function () {
         ui.selectedBox.classList.remove('hidden');
         ui.selectedBox.classList.toggle('has-video', !!viewed.videoUrl);
         ui.selectedBox.classList.toggle('is-style-card', isStyle);
+        ui.selectedBox.classList.toggle('is-draggable', !isStyle);
+        ui.selectedBox.draggable = !isStyle;
 
         if (ui.selectedName) ui.selectedName.textContent = viewed.name;
         if (ui.selectedMeta) {
-          var vCat = categoryOf(viewed);
-          var catNote = vCat ? (' · #' + vCat) : '';
           if (isStyle) {
             var fontTag = viewed.fontName ? viewed.fontName : 'Premiere Text Style';
             ui.selectedMeta.textContent = fontTag + ' · .prtextstyle' +
-              (viewed.thumbUrl ? ' · custom preview' : ' · typographic preview') + catNote;
+              (viewed.thumbUrl ? ' · custom preview' : ' · typographic preview');
           } else {
             var fields = viewed.textFields || [];
             ui.selectedMeta.textContent = viewed.authorApp + ' · ' + fields.length +
               ' text field' + (fields.length === 1 ? '' : 's') +
-              (hasHeavyGpuFx(viewed) ? ' · GPU FX (safe slow pace)' : '') +
-              (viewed.videoUrl ? ' · hover to preview' : '') + catNote;
+              (hasHeavyGpuFx(viewed) ? ' · GPU FX' : '') +
+              ' · drag or 2x click';
           }
         }
         if (ui.selectedSim) {
@@ -516,6 +428,7 @@ var Animate = (function () {
           ui.selectedSim.classList.toggle('hidden', !!viewed.videoUrl);
         }
         if (ui.selectedThumb && ui.selectedMono) {
+          ui.selectedThumb.draggable = false;
           ui.selectedMono.className = 'mogrt-mono' + (isStyle ? ' is-style-glyph' : '');
           if (viewed.thumbUrl) {
             ui.selectedThumb.src = viewed.thumbUrl;
@@ -531,7 +444,6 @@ var Animate = (function () {
           }
         }
         if (ui.stylePreviewBtn) ui.stylePreviewBtn.classList.toggle('hidden', !isStyle);
-        renderCategoryPicker(viewed);
       }
     }
 
@@ -602,13 +514,13 @@ var Animate = (function () {
     var currentActive = activeItem();
     var activePathLower = currentActive ? currentActive.path.toLowerCase() : '';
 
-    if (ui.searchWrap) ui.searchWrap.classList.toggle('hidden', library.length < 4);
+    if (ui.searchWrap) ui.searchWrap.classList.toggle('hidden', library.length < 2);
 
     var filtered = library.filter(function (item) {
       if (!matchesFilter(item, cfg.activeFilter)) return false;
       if (!query) return true;
       var hay = (item.name + ' ' + item.authorApp + ' ' + (item.fontName || '') + ' ' +
-        (item.styleLabel || '') + ' ' + categoryOf(item) + ' ' + (item.kind || 'mogrt')).toLowerCase();
+        (item.styleLabel || '') + ' ' + (item.kind || 'mogrt')).toLowerCase();
       return hay.indexOf(query) >= 0;
     });
 
@@ -623,13 +535,16 @@ var Animate = (function () {
       if (isEmpty && ui.emptyTitle && ui.emptyBody) {
         if (!library.length) {
           ui.emptyTitle.textContent = 'Nothing imported yet';
-          ui.emptyBody.textContent = 'Click "+ .mogrt…" or "+ .prtextstyle…" to add your caption presets. Hover any card to preview.';
-        } else if (cfg.activeFilter && cfg.activeFilter.indexOf('cat:') === 0 && !query) {
-          ui.emptyTitle.textContent = 'No items in "' + cfg.activeFilter.slice(4) + '"';
-          ui.emptyBody.textContent = 'Switch back to All, click any card, and choose this category from the tag dropdown.';
+          ui.emptyBody.textContent = 'Click "+ .mogrt…" or "+ .prtextstyle…" to add your caption presets. Drag any MOGRT onto the timeline or double-click to insert.';
+        } else if (cfg.activeFilter === 'kind:mogrt' && !query) {
+          ui.emptyTitle.textContent = 'No .mogrt presets yet';
+          ui.emptyBody.textContent = 'Click "+ .mogrt…" to import one, or click MOGRTs again to show Text Styles.';
+        } else if (cfg.activeFilter === 'kind:style' && !query) {
+          ui.emptyTitle.textContent = 'No .prtextstyle files yet';
+          ui.emptyBody.textContent = 'Click "+ .prtextstyle…" to import one, or click Text Styles again to show MOGRTs.';
         } else {
           ui.emptyTitle.textContent = 'No matching presets';
-          ui.emptyBody.textContent = 'Clear the search or pick All to see all ' + library.length + ' imported preset(s).';
+          ui.emptyBody.textContent = 'Clear the search or active filter to see all ' + library.length + ' imported preset(s).';
         }
       }
     }
@@ -640,20 +555,23 @@ var Animate = (function () {
 
     filtered.forEach(function (item) {
       var isStyle = item.kind === 'style';
+      var isMogrt = !isStyle;
       var itemLower = item.path.toLowerCase();
       var active = !!activePathLower && (itemLower === activePathLower);
-      var itemCat = categoryOf(item);
 
       var card = document.createElement('div');
       card.className = 'mogrt-card' +
         (active ? ' active' : '') +
         (item.videoUrl ? ' has-video' : '') +
-        (isStyle ? ' is-style-card' : '');
+        (isStyle ? ' is-style-card' : ' is-draggable');
+      card.draggable = isMogrt;
       card.setAttribute('data-path', itemLower);
       card.setAttribute('role', 'radio');
       card.setAttribute('tabindex', '0');
       card.setAttribute('aria-checked', active ? 'true' : 'false');
-      card.title = item.name + (isStyle ? (item.fontName ? ' (' + item.fontName + ')' : ' (.prtextstyle)') : ' — hover to preview');
+      card.title = isMogrt
+        ? (item.name + ' — drag onto timeline or double-click to insert at playhead')
+        : (item.name + (item.fontName ? ' (' + item.fontName + ')' : ' (.prtextstyle)'));
 
       var prev = document.createElement('div');
       prev.className = 'mogrt-card-preview' + (isStyle && !item.thumbUrl ? ' style-swatch-bg' : '');
@@ -663,6 +581,7 @@ var Animate = (function () {
         img.className = 'mogrt-thumb';
         img.loading = 'lazy';
         img.decoding = 'async';
+        img.draggable = false;
         img.src = item.thumbUrl;
         img.alt = '';
         prev.appendChild(img);
@@ -694,7 +613,7 @@ var Animate = (function () {
 
       var previewBadge = document.createElement('span');
       previewBadge.className = 'mogrt-preview-badge';
-      previewBadge.textContent = item.videoUrl ? '\u25b6' : (isStyle ? 'STYLE' : 'PREVIEW');
+      previewBadge.textContent = item.videoUrl ? '\u25b6' : (isStyle ? 'STYLE' : 'DRAG');
       prev.appendChild(previewBadge);
 
       var del = document.createElement('button');
@@ -718,13 +637,6 @@ var Animate = (function () {
 
       foot.appendChild(name);
 
-      if (itemCat) {
-        var catTag = document.createElement('span');
-        catTag.className = 'mogrt-tag is-cat';
-        catTag.textContent = itemCat;
-        foot.appendChild(catTag);
-      }
-
       var tag = document.createElement('span');
       tag.className = 'mogrt-tag';
       tag.textContent = isStyle ? (item.fontName ? item.fontFamily || 'style' : 'style') : (item.textFields.length + ' txt');
@@ -734,6 +646,7 @@ var Animate = (function () {
       card.appendChild(foot);
 
       bindHoverPreview(card, videoEl, function () { return item; });
+      if (isMogrt) bindMogrtTimelineDrag(card, function () { return item; });
 
       function selectThis() {
         inspectedPath = item.path;
@@ -768,6 +681,7 @@ var Animate = (function () {
   }
 
   function rescan() {
+    ensureState();
     if (typeof Mogrt === 'undefined' || !Mogrt.ok) {
       setStatus((typeof Mogrt !== 'undefined' && Mogrt.error) || 'Preset helper unavailable.', 'err');
       return;
@@ -890,7 +804,6 @@ var Animate = (function () {
       if (cfg.activeMode === 'style') cfg.activeMode = '';
     }
     if (inspectedPath && inspectedPath.toLowerCase() === lower) inspectedPath = '';
-    if (cfg.itemCategories && cfg.itemCategories[lower]) delete cfg.itemCategories[lower];
     rescan();
     save();
     setStatus('Removed "' + item.name + '".', 'dim');
@@ -1200,64 +1113,154 @@ var Animate = (function () {
 
       var isAe = (sel.authorApp === 'After Effects');
       var heavyGpu = hasHeavyGpuFx(sel);
-      var paceMs = heavyGpu ? 550 : (isAe ? 280 : 45);
+      var batchSize = selStyle ? 1 : (heavyGpu ? 2 : (isAe ? 4 : 5));
+      var paceMs = selStyle ? 15 : (heavyGpu ? 140 : (isAe ? 55 : 20));
       if (heavyGpu) {
         logLine('Heavy AE GPU effects detected (' + sel.usedEffects.slice(0, 3).join(', ') + ') — pacing gently to protect Premiere Player.', 'dim');
       }
 
-      for (var ci = 0; ci < jobs.length; ci++) {
-        if (stopRequested) break;
-        var job = jobs[ci];
-        var isLast = (ci === jobs.length - 1);
-        var cuePath = sel.path;
-        if (selStyle) {
-          var cueBuild = (ci === 0 && firstStyleBuild && firstStyleBuild.item &&
-            firstStyleBuild.item.textFields && firstStyleBuild.item.textFields[0] &&
-            firstStyleBuild.item.textFields[0].sample === job.text)
-            ? firstStyleBuild
-            : Mogrt.buildStyleMogrt(selStyle, { appPath: premiereAppPath, text: job.text });
-          if (!cueBuild || !cueBuild.ok || !cueBuild.path) {
-            throw new Error((cueBuild && cueBuild.error) || ('Failed building styled caption ' + (ci + 1)));
+      var sharedDefaults = {
+        trackIndex: prep.trackIndex,
+        audioTrackIndex: 0,
+        textPrebaked: !!selStyle,
+        paramName: paramName,
+        paramNames: paramNames,
+        paramIndex: paramIdx,
+        positionMode: cfg.position,
+        positionY: cfg.positionY / 100,
+        fitToScreen: !!cfg.fitToScreen,
+        mogrtWidth: sel.sourceWidth || 1920,
+        mogrtHeight: sel.sourceHeight || 1080,
+        isAfterEffects: isAe,
+        heavyGpu: heavyGpu
+      };
+
+      var useBatch = typeof Premiere.applyMogrtCueBatch === 'function';
+
+      function resolveCuePaths(batchJobs, batchStartIdx) {
+        if (!selStyle) {
+          return batchJobs.map(function () { return sel.path; });
+        }
+        var paths = new Array(batchJobs.length);
+        var missTexts = [];
+        var missIndices = [];
+        for (var bi = 0; bi < batchJobs.length; bi++) {
+          var jTxt = batchJobs[bi].text;
+          if (batchStartIdx + bi === 0 && firstStyleBuild && firstStyleBuild.item &&
+              firstStyleBuild.item.textFields && firstStyleBuild.item.textFields[0] &&
+              firstStyleBuild.item.textFields[0].sample === jTxt) {
+            paths[bi] = firstStyleBuild.path;
+          } else {
+            missTexts.push(jTxt);
+            missIndices.push(bi);
           }
-          cuePath = cueBuild.path;
         }
-
-        setProgress(5 + (ci / jobs.length) * 94,
-          'placing ' + (ci + 1) + '/' + jobs.length + ' on ' + prep.trackName + '…');
-
-        var res = await Premiere.applyMogrtCue({
-          path: cuePath,
-          trackIndex: prep.trackIndex,
-          audioTrackIndex: 0,
-          start: job.start,
-          end: job.end,
-          text: job.text,
-          texts: job.texts,
-          textPrebaked: !!selStyle,
-          paramName: paramName,
-          paramNames: paramNames,
-          paramIndex: paramIdx,
-          positionMode: cfg.position,
-          positionY: cfg.positionY / 100,
-          fitToScreen: !!cfg.fitToScreen,
-          mogrtWidth: sel.sourceWidth || 1920,
-          mogrtHeight: sel.sourceHeight || 1080,
-          isAfterEffects: isAe,
-          heavyGpu: heavyGpu,
-          refreshUI: isAe ? true : isLast
-        });
-
-        if (!res || !res.ok) {
-          throw new Error((res && res.error) || ('Failed placing cue ' + (ci + 1)));
+        if (missTexts.length) {
+          if (typeof Mogrt.buildStyleMogrtBatch === 'function') {
+            var batchBuilt = Mogrt.buildStyleMogrtBatch(selStyle, missTexts, { appPath: premiereAppPath });
+            if (!batchBuilt || !batchBuilt.ok || !batchBuilt.paths) {
+              throw new Error((batchBuilt && batchBuilt.error) || 'Failed building styled captions');
+            }
+            for (var mi = 0; mi < missIndices.length; mi++) paths[missIndices[mi]] = batchBuilt.paths[mi];
+          } else {
+            for (var si = 0; si < missIndices.length; si++) {
+              var one = Mogrt.buildStyleMogrt(selStyle, { appPath: premiereAppPath, text: missTexts[si] });
+              if (!one || !one.ok || !one.path) {
+                throw new Error((one && one.error) || ('Failed building styled caption ' + (batchStartIdx + missIndices[si] + 1)));
+              }
+              paths[missIndices[si]] = one.path;
+            }
+          }
         }
-        placed++;
-        if (!res.textSet) {
-          textFailures++;
-          if (!firstWarn && res.warning) firstWarn = res.warning;
-        }
+        return paths;
+      }
 
-        if (!isLast && !stopRequested) {
-          await new Promise(function (resolve) { setTimeout(resolve, paceMs); });
+      if (useBatch) {
+        for (var ci = 0; ci < jobs.length; ci += batchSize) {
+          if (stopRequested) break;
+          var batchJobs = jobs.slice(ci, ci + batchSize);
+          var batchEnd = ci + batchJobs.length;
+          var isLastBatch = (batchEnd >= jobs.length);
+          var paths = resolveCuePaths(batchJobs, ci);
+
+          setProgress(5 + (ci / jobs.length) * 94,
+            'placing ' + (ci + 1) + (batchJobs.length > 1 ? '–' + batchEnd : '') +
+            '/' + jobs.length + ' on ' + prep.trackName + '…');
+
+          var cuePayloads = new Array(batchJobs.length);
+          for (var pi = 0; pi < batchJobs.length; pi++) {
+            var job = batchJobs[pi];
+            var isLastCue = isLastBatch && (pi === batchJobs.length - 1);
+            cuePayloads[pi] = {
+              path: paths[pi],
+              start: job.start,
+              end: job.end,
+              text: job.text,
+              texts: job.texts,
+              refreshUI: isLastCue || heavyGpu
+            };
+          }
+
+          var bRes = await Premiere.applyMogrtCueBatch({
+            defaults: sharedDefaults,
+            cues: cuePayloads
+          });
+          if (!bRes || !bRes.ok) {
+            placed += Number(bRes && bRes.placed) || 0;
+            throw new Error((bRes && bRes.error) || ('Failed placing batch at cue ' + (ci + 1)));
+          }
+          placed += Number(bRes.placed) || batchJobs.length;
+          if (bRes.textFailures) {
+            textFailures += Number(bRes.textFailures) || 0;
+            if (!firstWarn && bRes.firstWarn) firstWarn = bRes.firstWarn;
+          }
+
+          if (!isLastBatch && !stopRequested && paceMs > 0) {
+            await new Promise(function (resolve) { setTimeout(resolve, paceMs); });
+          }
+        }
+      } else {
+        for (var sci = 0; sci < jobs.length; sci++) {
+          if (stopRequested) break;
+          var sJob = jobs[sci];
+          var isLastSingle = (sci === jobs.length - 1);
+          var singlePaths = resolveCuePaths([sJob], sci);
+
+          setProgress(5 + (sci / jobs.length) * 94,
+            'placing ' + (sci + 1) + '/' + jobs.length + ' on ' + prep.trackName + '…');
+
+          var sRes = await Premiere.applyMogrtCue({
+            path: singlePaths[0],
+            trackIndex: sharedDefaults.trackIndex,
+            audioTrackIndex: 0,
+            start: sJob.start,
+            end: sJob.end,
+            text: sJob.text,
+            texts: sJob.texts,
+            textPrebaked: sharedDefaults.textPrebaked,
+            paramName: sharedDefaults.paramName,
+            paramNames: sharedDefaults.paramNames,
+            paramIndex: sharedDefaults.paramIndex,
+            positionMode: sharedDefaults.positionMode,
+            positionY: sharedDefaults.positionY,
+            fitToScreen: sharedDefaults.fitToScreen,
+            mogrtWidth: sharedDefaults.mogrtWidth,
+            mogrtHeight: sharedDefaults.mogrtHeight,
+            isAfterEffects: isAe,
+            heavyGpu: heavyGpu,
+            refreshUI: isAe ? true : isLastSingle
+          });
+          if (!sRes || !sRes.ok) {
+            throw new Error((sRes && sRes.error) || ('Failed placing cue ' + (sci + 1)));
+          }
+          placed++;
+          if (!sRes.textSet) {
+            textFailures++;
+            if (!firstWarn && sRes.warning) firstWarn = sRes.warning;
+          }
+          if (!isLastSingle && !stopRequested && paceMs > 0) {
+            await new Promise(function (resolve) { setTimeout(resolve, paceMs); });
+          }
         }
       }
 
@@ -1321,54 +1324,72 @@ var Animate = (function () {
     return out;
   }
 
-  function closeNewCatRow() {
-    if (ui.catNewRow) ui.catNewRow.classList.add('hidden');
-    if (ui.catNewInput) ui.catNewInput.value = '';
-    var viewed = inspectedItem();
-    renderCategoryPicker(viewed);
-  }
+  async function placeSingleAtPlayhead(item) {
+    if (!item || (item.kind || 'mogrt') !== 'mogrt' || running) return { ok: false };
+    if (typeof Premiere.placeMogrtAtPlayhead !== 'function') {
+      setStatus('Playhead MOGRT placement requires an updated Premiere host script.', 'warn');
+      return { ok: false };
+    }
 
-  function addCustomCategory(name) {
-    var clean = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
-    if (!clean) return;
-    if (!cfg.customCategories) cfg.customCategories = [];
-    var exists = cfg.customCategories.find(function (c) { return c.toLowerCase() === clean.toLowerCase(); });
-    var canonical = exists || clean;
-    if (!exists) cfg.customCategories.push(canonical);
+    setStatus('Inserting "' + item.name + '" at playhead…', '');
+    try {
+      var hostOk = await Premiere.ensureHost();
+      if (!hostOk) throw new Error('Could not load host.jsx in Premiere Pro.');
 
-    var viewed = inspectedItem();
-    if (viewed) cfg.itemCategories[itemKey(viewed)] = canonical;
-    if (ui.catNewRow) ui.catNewRow.classList.add('hidden');
-    if (ui.catNewInput) ui.catNewInput.value = '';
-    renderFilterBar();
-    renderSelected();
-    renderGrid();
-    save();
-  }
-
-  function deleteCustomCategory() {
-    var viewed = inspectedItem();
-    var viewedCat = viewed ? categoryOf(viewed) : '';
-    var activeCat = (cfg.activeFilter && cfg.activeFilter.indexOf('cat:') === 0) ? cfg.activeFilter.slice(4) : '';
-    var target = viewedCat || activeCat;
-    if (!target) return;
-
-    cfg.customCategories = (cfg.customCategories || []).filter(function (c) {
-      return c.toLowerCase() !== target.toLowerCase();
-    });
-    for (var k in cfg.itemCategories) {
-      if (Object.prototype.hasOwnProperty.call(cfg.itemCategories, k) &&
-          String(cfg.itemCategories[k] || '').toLowerCase() === target.toLowerCase()) {
-        delete cfg.itemCategories[k];
+      var res = await Premiere.placeMogrtAtPlayhead({
+        path: item.path,
+        trackMode: (cfg && cfg.trackMode) || 'auto'
+      });
+      if (!res || !res.ok) {
+        throw new Error((res && res.error) || 'Could not place MOGRT at playhead.');
       }
+
+      var msg = 'Inserted "' + item.name + '" at playhead on ' + (res.trackName || 'timeline') + '.';
+      setStatus(msg, 'ok');
+      logLine(msg, 'ok');
+      return res;
+    } catch (e) {
+      var err = (e && e.message) ? e.message : String(e);
+      setStatus(err, 'err');
+      logLine('! Playhead insert failed: ' + err, 'err');
+      return { ok: false, error: err };
     }
-    if (cfg.activeFilter && cfg.activeFilter.toLowerCase() === ('cat:' + target.toLowerCase())) {
-      cfg.activeFilter = 'all';
-    }
-    renderFilterBar();
-    renderSelected();
-    renderGrid();
-    save();
+  }
+
+  function bindMogrtTimelineDrag(el, itemGetter) {
+    if (!el) return;
+
+    el.addEventListener('dragstart', function (e) {
+      var item = typeof itemGetter === 'function' ? itemGetter() : null;
+      if (!item || (item.kind || 'mogrt') !== 'mogrt' || !item.path) {
+        if (e && e.preventDefault) e.preventDefault();
+        return;
+      }
+      unloadAllVideos();
+      el.classList.remove('is-hovering');
+      el.classList.add('is-dragging');
+      if (e && e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'copy';
+        try { e.dataTransfer.setData('com.adobe.cep.dnd.file.0', item.path); } catch (e0) {}
+        try {
+          var fileUri = 'file:///' + String(item.path).replace(/\\/g, '/').replace(/^\/+/, '');
+          e.dataTransfer.setData('text/uri-list', fileUri);
+        } catch (e1) {}
+        try { e.dataTransfer.setData('text/plain', item.path); } catch (e2) {}
+      }
+      setStatus('Drag "' + item.name + '" onto Premiere timeline or double-click to insert at playhead.', 'dim');
+    });
+
+    el.addEventListener('dragend', function () {
+      el.classList.remove('is-dragging');
+    });
+
+    el.addEventListener('dblclick', function (e) {
+      if (e && e.target && e.target.closest && e.target.closest('button')) return;
+      var item = typeof itemGetter === 'function' ? itemGetter() : null;
+      if (!item || (item.kind || 'mogrt') !== 'mogrt') return;
+      placeSingleAtPlayhead(item);
+    });
   }
 
   function bind() {
@@ -1390,51 +1411,8 @@ var Animate = (function () {
       });
     }
 
-    if (ui.catSelect) {
-      ui.catSelect.addEventListener('change', function () {
-        var val = String(ui.catSelect.value || '');
-        if (val === '__new__') {
-          if (ui.catNewRow) ui.catNewRow.classList.remove('hidden');
-          if (ui.catNewInput) {
-            ui.catNewInput.value = '';
-            try { ui.catNewInput.focus(); } catch (eF) {}
-          }
-          return;
-        }
-        var viewed = inspectedItem();
-        if (viewed) {
-          if (val) cfg.itemCategories[itemKey(viewed)] = val;
-          else delete cfg.itemCategories[itemKey(viewed)];
-        }
-        renderFilterBar();
-        renderSelected();
-        renderGrid();
-        save();
-      });
-    }
-
-    if (ui.catNewSave) {
-      ui.catNewSave.addEventListener('click', function () {
-        addCustomCategory(ui.catNewInput ? ui.catNewInput.value : '');
-      });
-    }
-    if (ui.catNewCancel) {
-      ui.catNewCancel.addEventListener('click', closeNewCatRow);
-    }
-    if (ui.catNewInput) {
-      ui.catNewInput.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          addCustomCategory(ui.catNewInput.value);
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          closeNewCatRow();
-        }
-      });
-    }
-    if (ui.catDelBtn) ui.catDelBtn.addEventListener('click', deleteCustomCategory);
-
     bindHoverPreview(ui.selectedBox, ui.selectedVideo, inspectedItem);
+    bindMogrtTimelineDrag(ui.selectedBox, inspectedItem);
 
     if (ui.paramSelect) {
       ui.paramSelect.addEventListener('change', function () {
@@ -1542,13 +1520,7 @@ var Animate = (function () {
       selectedSim: $('mogrtSelectedSim'),
       selectedName: $('mogrtSelectedName'),
       selectedMeta: $('mogrtSelectedMeta'),
-      catSelect: $('assetCatSelect'),
       stylePreviewBtn: $('stylePreviewBtn'),
-      catDelBtn: $('catDelBtn'),
-      catNewRow: $('catNewRow'),
-      catNewInput: $('catNewInput'),
-      catNewSave: $('catNewSave'),
-      catNewCancel: $('catNewCancel'),
       filtersWrap: $('mogrtFiltersWrap'),
       filterBar: $('mogrtFilterBar'),
       searchWrap: $('mogrtSearchWrap'),
@@ -1593,6 +1565,7 @@ var Animate = (function () {
   return {
     init: init,
     setVisible: function (visible) {
+      if (!built) return;
       if (visible) {
         ensureScanned();
         refreshCues();

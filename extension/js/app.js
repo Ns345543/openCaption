@@ -17,7 +17,7 @@
   var activeRun = null;
   var cs = new CSInterface();
 
-  var VERSION = '1.13.1';
+  var VERSION = '1.13.2';
 
   var TABS = ['transcribe', 'animate', 'editor', 'settings'];
 
@@ -205,6 +205,9 @@
     settings.chunkSec = clamp(els.chunkSec.value, 10, 120);
     settings.concurrency = clamp(els.concurrency.value, 1, 6);
     settings.silenceDb = clamp(els.silenceDb.value, -60, -10);
+    if (els.subtitleRetention) {
+      settings.subtitleRetentionDays = Math.max(0, Math.round(Number(els.subtitleRetention.value) || 0));
+    }
     if (els.roundedCorners) settings.roundedCorners = els.roundedCorners.checked;
     if (els.uiMotion) settings.uiMotion = els.uiMotion.checked;
     if (els.liquidGlass) settings.liquidGlass = els.liquidGlass.checked;
@@ -245,6 +248,18 @@
     els.chunkSec.value = settings.chunkSec;
     els.concurrency.value = settings.concurrency;
     els.silenceDb.value = settings.silenceDb;
+    if (els.subtitleRetention) {
+      var retStr = String(settings.subtitleRetentionDays || 0);
+      els.subtitleRetention.value = retStr;
+      if (els.subtitleRetention.value !== retStr) {
+        var customRet = document.createElement('option');
+        customRet.value = retStr;
+        customRet.textContent = 'Older than ' + retStr + ' days';
+        els.subtitleRetention.appendChild(customRet);
+        els.subtitleRetention.value = retStr;
+      }
+      updateRetentionHint();
+    }
 
     els.apiKey.value = settings.apiKey || '';
     setKeyBadge(!!settings.apiKey);
@@ -731,22 +746,41 @@
 
       /* Dedicated transcribe models answer in Devanagari whatever the language
          setting says. When the user asked for Hinglish, rewrite those lines in
-         Roman letters before they become captions. */
-      if (settings.language === 'Hinglish' &&
-          orderedCues.some(function (c) { return Roman.hasDevanagari(c.text); })) {
-        progress(94, 'converting to Roman Hinglish…');
-        var roman = await Roman.convert(orderedCues.map(function (c) { return c.text; }), {
-          apiKey: settings.apiKey,
-          model: Roman.pickModel(settings.model),
-          token: token
-        });
-        for (var rc = 0; rc < orderedCues.length; rc++) orderedCues[rc].text = roman.lines[rc];
-        if (roman.error) {
-          log('! Roman conversion fell back to the built-in transliterator: ' + roman.error, 'warn');
-        } else if (roman.model) {
-          log('Rewrote ' + orderedCues.length + ' cue(s) in Roman Hinglish via ' + roman.model + '.', 'dim');
+         Roman letters before they become captions. When the transcription is
+         already Latin Hinglish, run the fast Hinglish spelling pass so mixed
+         English and Hindi words are both spelled accurately. */
+      if (settings.language === 'Hinglish') {
+        if (orderedCues.some(function (c) { return Roman.hasDevanagari(c.text); })) {
+          progress(94, 'converting to Roman Hinglish…');
+          var roman = await Roman.convert(orderedCues.map(function (c) { return c.text; }), {
+            apiKey: settings.apiKey,
+            model: Roman.pickModel(settings.model),
+            token: token
+          });
+          for (var rc = 0; rc < orderedCues.length; rc++) orderedCues[rc].text = roman.lines[rc];
+          if (roman.error) {
+            log('! Roman conversion fell back to the built-in transliterator: ' + roman.error, 'warn');
+          } else if (roman.model) {
+            log('Rewrote ' + orderedCues.length + ' cue(s) in Roman Hinglish via ' + roman.model + '.', 'dim');
+          }
+          if (token.cancelled) throw cancelledError();
+        } else if (typeof Proofread !== 'undefined' && Proofread.ok) {
+          progress(94, 'checking Hinglish & English spelling…');
+          var proof = await Proofread.correct(orderedCues.map(function (c) { return c.text; }), {
+            apiKey: settings.apiKey,
+            model: Proofread.pickModel(settings.model),
+            language: 'Hinglish',
+            token: token
+          });
+          if (token.cancelled) throw cancelledError();
+          if (proof.error) {
+            log('! Hinglish spelling check skipped: ' + proof.error, 'warn');
+          } else {
+            for (var pc = 0; pc < orderedCues.length; pc++) orderedCues[pc].text = proof.lines[pc];
+            log('Verified Hinglish & English spelling on ' + orderedCues.length + ' cue(s) via ' +
+                proof.model + (proof.changed ? ' (' + proof.changed + ' refined).' : '.'), 'dim');
+          }
         }
-        if (token.cancelled) throw cancelledError();
       }
 
       /* The selected language is the caption language, not a guess about the
@@ -783,7 +817,7 @@
       }
 
       progress(97, 'building subtitles…');
-      var finalCues = Srt.finalize(collected, {
+      var finalCues = Srt.finalize(orderedCues, {
         wordsPerLine: settings.wordsPerLine,
         maxLines: settings.maxLines,
         totalDuration: rangeEnd
@@ -831,6 +865,7 @@
         Editor.setRun(srtPath, seq.name, finalCues);
         log('Cues are ready to edit on the Editor tab.', 'dim');
       }
+      runSubtitleCleanup({ announceEmpty: false, keepPaths: [srtPath] });
       if (typeof Animate !== 'undefined') {
         if (Animate.refreshCues) Animate.refreshCues();
         if (Animate.autoRunAfterTranscribe) {
@@ -919,6 +954,80 @@
         buttons[next].focus();
       });
     });
+  }
+
+  function formatBytesShort(bytes) {
+    var b = Number(bytes) || 0;
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KB';
+    return (b / 1048576).toFixed(1) + ' MB';
+  }
+
+  function activeSubtitlePaths(extra) {
+    var list = Array.isArray(extra) ? extra.slice() : [];
+    if (typeof Editor !== 'undefined' && typeof Editor.getMeta === 'function') {
+      try {
+        var meta = Editor.getMeta();
+        if (meta && meta.path) list.push(meta.path);
+        if (meta && meta.source) list.push(meta.source);
+      } catch (eMeta) {}
+    }
+    return list;
+  }
+
+  function updateRetentionHint(statusText) {
+    if (!els.retentionHint) return;
+    if (statusText) {
+      els.retentionHint.textContent = statusText;
+      return;
+    }
+    var days = (settings && Number(settings.subtitleRetentionDays)) || 0;
+    if (days > 0) {
+      els.retentionHint.textContent = 'Auto-deleting subtitles older than ' + days + ' day' + (days === 1 ? '' : 's') +
+        ' in captions, edits, and transcripts. Clean now clears all.';
+    } else {
+      els.retentionHint.textContent = 'Auto-delete is off. Clean now still clears all saved .srt and transcript files immediately.';
+    }
+  }
+
+  function runSubtitleCleanup(opts) {
+    opts = opts || {};
+    if (!Config.ok || typeof Config.cleanupOldSubtitles !== 'function') {
+      return { ok: false, removed: 0, freedBytes: 0 };
+    }
+    if (opts.clearAll) {
+      var cleared = Config.cleanupOldSubtitles(0, { all: true });
+      if (cleared && cleared.removed > 0) {
+        var clearMsg = 'Cleared ' + cleared.removed + ' subtitle file' + (cleared.removed === 1 ? '' : 's') +
+          ' (freed ' + formatBytesShort(cleared.freedBytes) + ').';
+        updateRetentionHint(clearMsg);
+        log(clearMsg, 'dim');
+      } else if (opts.announceEmpty) {
+        updateRetentionHint('Subtitle folders are already empty.');
+      } else {
+        updateRetentionHint();
+      }
+      return cleared;
+    }
+
+    var days = (settings && Number(settings.subtitleRetentionDays)) || 0;
+    if (days <= 0) {
+      updateRetentionHint();
+      return { ok: true, removed: 0, freedBytes: 0 };
+    }
+
+    var res = Config.cleanupOldSubtitles(days, { keepPaths: activeSubtitlePaths(opts.keepPaths) });
+    if (res && res.removed > 0) {
+      var msg = 'Deleted ' + res.removed + ' old subtitle file' + (res.removed === 1 ? '' : 's') +
+        ' (> ' + days + 'd, freed ' + formatBytesShort(res.freedBytes) + ').';
+      updateRetentionHint(msg);
+      log(msg, 'dim');
+    } else if (opts.announceEmpty) {
+      updateRetentionHint('No subtitle files older than ' + days + ' day' + (days === 1 ? '' : 's') + ' found.');
+    } else {
+      updateRetentionHint();
+    }
+    return res;
   }
 
   function openFolder(dir) {
@@ -1498,7 +1607,67 @@
       !el.readOnly && !el.disabled;
   }
 
+  var guardsBound = false;
+
   function bindUiGuards() {
+    if (guardsBound) return;
+    guardsBound = true;
+
+    window.addEventListener('dragenter', function (e) {
+      e.preventDefault();
+    }, true);
+
+    window.addEventListener('dragover', function (e) {
+      e.preventDefault();
+      if (e.dataTransfer) {
+        try { e.dataTransfer.dropEffect = 'none'; } catch (eDropEff) {}
+      }
+    }, true);
+
+    window.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }, true);
+
+    document.addEventListener('paste', function (e) {
+      var target = e && e.target;
+      if (!isTextEditable(target)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      var cd = e && e.clipboardData;
+      if (cd && cd.files && cd.files.length > 0) {
+        var plain = '';
+        try { plain = cd.getData('text/plain') || ''; } catch (eClip) {}
+        if (!plain) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }
+    }, true);
+
+    document.addEventListener('auxclick', function (e) {
+      if (e && (e.button === 1 || e.button === 3 || e.button === 4)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    document.addEventListener('mouseup', function (e) {
+      if (e && (e.button === 3 || e.button === 4)) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    }, true);
+
+    document.addEventListener('click', function (e) {
+      var anchor = e && e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (!anchor) return;
+      e.preventDefault();
+      if (anchor.getAttribute('data-ext') === 'link') return;
+    }, true);
+
     document.addEventListener('contextmenu', function (e) {
       if (!isTextEditable(e && e.target)) e.preventDefault();
     }, true);
@@ -1517,7 +1686,19 @@
         }
         return;
       }
-      if (mod && (k === 'p' || k === 'u')) {
+      if (mod && ['p', 'u', 's', 'o', 'l', 'h', 'j', 'n', 't', 'w', 'r', 'g'].indexOf(k) >= 0) {
+        e.preventDefault();
+        return;
+      }
+      if (e && e.altKey && (k === 'arrowleft' || k === 'arrowright' || k === 'home' || k === 'd')) {
+        e.preventDefault();
+        return;
+      }
+      if (['f1', 'f3', 'f5', 'browserback', 'browserforward', 'browserrefresh'].indexOf(k) >= 0) {
+        e.preventDefault();
+        return;
+      }
+      if (k === 'backspace' && !isTextEditable(document.activeElement) && !isTextEditable(e && e.target)) {
         e.preventDefault();
         return;
       }
@@ -1597,6 +1778,21 @@
     });
 
     els.ffmpegPath.addEventListener('change', function () { persist(); resolveAndReport(); });
+    if (els.subtitleRetention) {
+      els.subtitleRetention.addEventListener('change', function () {
+        persist();
+        if (settings.subtitleRetentionDays > 0) {
+          runSubtitleCleanup({ announceEmpty: true });
+        } else {
+          updateRetentionHint();
+        }
+      });
+    }
+    if (els.cleanSubtitlesNow) {
+      els.cleanSubtitlesNow.addEventListener('click', function () {
+        runSubtitleCleanup({ clearAll: true, announceEmpty: true });
+      });
+    }
 
     els.saveKey.addEventListener('click', saveKey);
     els.testKey.addEventListener('click', testKey);
@@ -1643,6 +1839,7 @@
     els.checkUpdates.addEventListener('click', manualUpdateCheck);
 
     document.querySelectorAll('[data-ext="link"]').forEach(function (a) {
+      a.draggable = false;
       a.addEventListener('click', function (e) {
         e.preventDefault();
         cs.openURLInDefaultBrowser(a.getAttribute('href'));
@@ -1659,7 +1856,7 @@
      'language', 'wordsPerLine', 'maxLines', 'captionShape',
      'snapPauses', 'autoImport', 'mainScroll',
      'generate', 'cancel', 'bar', 'progressTrack', 'progressLabel', 'log', 'copyLogBtn', 'clearLogBtn', 'ffmpegPath', 'browseFfmpeg', 'chunkSec',
-     'concurrency', 'silenceDb', 'openDataFolder', 'openCaptionFolder', 'version', 'hostInfo',
+     'concurrency', 'silenceDb', 'subtitleRetention', 'cleanSubtitlesNow', 'retentionHint', 'openDataFolder', 'openCaptionFolder', 'version', 'hostInfo',
      'refreshModels', 'testModel', 'themes',
      'roundedCorners', 'uiMotion', 'liquidGlass',
      'customThemeBtn', 'themeEditor', 'themeEditorClose', 'customThemeName',
@@ -1686,7 +1883,6 @@
     Theme.setCustom(settings.customTheme || null);
     settings.theme = Theme.apply(settings.theme);
     applyToForm();
-    setTab(settings.activeTab, false);
     Theme.mount(els.themes, function (id) {
       settings.theme = id;
       persist();
@@ -1696,8 +1892,9 @@
     if (typeof Ambient !== 'undefined') Ambient.init(settings.ambient, persist);
     if (typeof Animate !== 'undefined') {
       Animate.init(settings.mogrt, persist, { log: log });
-      Animate.setVisible(settings.activeTab === 'animate');
     }
+    if (typeof SelectUI !== 'undefined') SelectUI.enhanceAll();
+    setTab(settings.activeTab, false);
 
     log('Ready. Open a sequence, then press Generate.', 'dim');
 
@@ -1707,6 +1904,7 @@
       log('No API key yet — open the Settings tab, paste one in "01 · API access" and press Save key.', 'warn');
     }
     if (Audio.cleanupTempDir) Audio.cleanupTempDir();
+    runSubtitleCleanup({ announceEmpty: false });
 
     initUpdater();
 
@@ -1732,5 +1930,6 @@
     resolveAndReport();
   }
 
+  bindUiGuards();
   document.addEventListener('DOMContentLoaded', boot);
 })();

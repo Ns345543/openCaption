@@ -592,7 +592,10 @@ var Mogrt = (function () {
     return t;
   })();
 
+  var hasNativeCrc = (typeof zlib.crc32 === 'function');
+
   function crc32(buf) {
+    if (hasNativeCrc) return zlib.crc32(buf) >>> 0;
     var c = 0xffffffff;
     for (var i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
     return (c ^ 0xffffffff) >>> 0;
@@ -605,10 +608,15 @@ var Mogrt = (function () {
     for (var i = 0; i < files.length; i++) {
       var nameBuf = Buffer.from(files[i].name, 'utf8');
       var dataBuf = files[i].data;
-      var useDeflate = files[i].compress !== false && dataBuf.length > 64;
-      var body = useDeflate ? zlib.deflateRawSync(dataBuf) : dataBuf;
+      var hasPre = Buffer.isBuffer(files[i].preDeflated);
+      var useDeflate = hasPre || (files[i].compress !== false && dataBuf.length > 64);
+      var body = hasPre
+        ? files[i].preDeflated
+        : (useDeflate
+          ? (files[i].level ? zlib.deflateRawSync(dataBuf, { level: files[i].level }) : zlib.deflateRawSync(dataBuf))
+          : dataBuf);
       var method = useDeflate ? 8 : 0;
-      var crc = crc32(dataBuf);
+      var crc = (typeof files[i].crc === 'number') ? files[i].crc : crc32(dataBuf);
 
       var lfh = Buffer.alloc(30);
       lfh.writeUInt32LE(0x04034b50, 0);
@@ -723,9 +731,11 @@ var Mogrt = (function () {
   }
 
   var baseTemplateCache = null;
+  var compiledStyleCache = null;
 
   function clearCache() {
     baseTemplateCache = null;
+    compiledStyleCache = null;
   }
 
   function loadBaseTemplate(basePath) {
@@ -772,87 +782,350 @@ var Mogrt = (function () {
   }
 
   function collectPrgraphicInstanceUids(xml, uidSet) {
-    var re = /<(Sequence|MasterClip|RootProjectItem)\b[^>]*\bObjectU(?:ID|Ref)="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"|<ClipID>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/ClipID>/gi;
+    var attrRe = /\bObjectU(?:ID|Ref)="([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
+    var tagRe = /<(ClipID|ID|BE\.RushInspectorPanel\.MogrtIdentifier)>([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})<\/\1>/gi;
     var m;
-    while ((m = re.exec(xml)) !== null) {
-      var id = m[2] || m[3];
-      if (id && id !== '00000000-0000-0000-0000-000000000000') uidSet[id.toLowerCase()] = id;
+    while ((m = attrRe.exec(xml)) !== null) {
+      if (m[1] && m[1] !== '00000000-0000-0000-0000-000000000000') uidSet[m[1].toLowerCase()] = m[1];
+    }
+    while ((m = tagRe.exec(xml)) !== null) {
+      if (m[2] && m[2] !== '00000000-0000-0000-0000-000000000000') uidSet[m[2].toLowerCase()] = m[2];
     }
   }
 
-  function replaceAllUids(str, uidMap) {
-    var keys = Object.keys(uidMap);
-    if (!keys.length) return str;
-    var mapLower = {};
-    for (var i = 0; i < keys.length; i++) {
-      mapLower[keys[i].toLowerCase()] = uidMap[keys[i]];
+  var ARB_PARAM_RE = /(<ArbVideoComponentParam[\s\S]*?<StartKeyframeValue\b[^>]*BinaryHash=")([^"]*)("[^>]*>)([\s\S]*?)(<\/StartKeyframeValue>)/g;
+  var INSTANCE_NAME_RE = /<InstanceName>[^<]*<\/InstanceName>/g;
+  var UID_TOKEN_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+  function applyStyleToArbJson(data, styleItem) {
+    var tp = data.mTextParam || {};
+    var ss = tp.mStyleSheet || {};
+    var fontName = styleItem.fontName || 'Helvetica-Bold';
+    var fillHex = styleItem.fillHex || '#ffffff';
+    var strokeHex = styleItem.strokeHex || '#000000';
+    var strokeWidth = Number(styleItem.strokeWidth || 0);
+    var fontSize = Number(styleItem.fontSize || 92);
+
+    if (ss.mFontName) ss.mFontName.mParamValues = [[0, fontName]];
+    if (ss.mFontSize) ss.mFontSize.mParamValues = [[0, fontSize]];
+    if (ss.mFillColor) ss.mFillColor.mParamValues = [[0, hexToRgbInt(fillHex, 0xffffff)]];
+    if (ss.mFillVisible) ss.mFillVisible.mParamValues = [[0, true]];
+    if (ss.mFillOverStroke) ss.mFillOverStroke.mParamValues = [[0, true]];
+    if (strokeWidth > 0) {
+      if (ss.mStrokeVisible) ss.mStrokeVisible.mParamValues = [[0, true]];
+      if (ss.mStrokeColor) ss.mStrokeColor.mParamValues = [[0, hexToRgbInt(strokeHex, 0x000000)]];
+      ss.mStrokeWidth = { mParamValues: [[0, strokeWidth]] };
     }
-    return str.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, function (match) {
-      var mapped = mapLower[match.toLowerCase()];
-      return mapped || match;
-    });
+    if (isFinite(Number(styleItem.alignment))) tp.mAlignment = Number(styleItem.alignment);
+    return data;
   }
 
-  function patchPrgraphicParts(innerParts, styleItem, cueText, uidMap) {
-    var outInner = [];
-    // Premiere / AE mTextParam expects CR paragraph separators for multi-line titles.
-    var mTextValue = String(cueText || '').replace(/\r\n?/g, '\r').replace(/\n/g, '\r');
-    if (!mTextValue.length) mTextValue = ' ';
-    var instanceLabel = encodeXmlEntities(
-      String(cueText || 'Caption').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 64) || 'Caption'
+  /** Pre-parses base .mogrt XML and bakes style properties once across all cues in a run. */
+  function compileStylePart(part, styleItem, uidIndexMap) {
+    // Center internal Text Position accurately so extension Upper/Middle/Lower alignment stays exact.
+    var xml = part.xml.replace(
+      /(<Name>Position<\/Name>[\s\S]*?<StartKeyframe>[^,]*,)([^<]*)(<\/StartKeyframe>)/,
+      '$10.5,0.5,0,0,0,0,0,0,0,5,4,0,0,0,0$3'
     );
 
-    for (var ni = 0; ni < innerParts.length; ni++) {
-      var part = innerParts[ni];
-      var xml = replaceAllUids(part.xml, uidMap);
+    var slots = [];
+    var m;
 
-      xml = xml.replace(/(<ArbVideoComponentParam[\s\S]*?<StartKeyframeValue\b[^>]*BinaryHash=")([^"]*)("[^>]*>)([\s\S]*?)(<\/StartKeyframeValue>)/,
-        function (_, p1, oldHash, p3, b64, p5) {
-          var oldBuf = Buffer.from(b64.replace(/\s+/g, ''), 'base64');
-          var jsonStr = oldBuf.slice(8).toString('utf16le').replace(/\0+$/, '');
-          var data = JSON.parse(jsonStr);
-          var tp = data.mTextParam || {};
-          var ss = tp.mStyleSheet || {};
-          var fontName = styleItem.fontName || 'Helvetica-Bold';
-          var fillHex = styleItem.fillHex || '#ffffff';
-          var strokeHex = styleItem.strokeHex || '#000000';
-          var strokeWidth = Number(styleItem.strokeWidth || 0);
-          var fontSize = Number(styleItem.fontSize || 92);
+    ARB_PARAM_RE.lastIndex = 0;
+    while ((m = ARB_PARAM_RE.exec(xml)) !== null) {
+      var oldBuf = Buffer.from(m[4].replace(/\s+/g, ''), 'base64');
+      var jsonStr = oldBuf.slice(8).toString('utf16le').replace(/\0+$/, '');
+      var baseData = applyStyleToArbJson(JSON.parse(jsonStr), styleItem);
+      slots.push({
+        start: m.index,
+        end: m.index + m[0].length,
+        kind: 'arb',
+        openTag: m[1],
+        prefixHash: m[2].slice(0, 28) || '4de5f4ac-52e0-27f0-bff8-d62c',
+        midTag: m[3],
+        endTag: m[5],
+        baseData: baseData
+      });
+    }
 
-          if (ss.mFontName) ss.mFontName.mParamValues = [[0, fontName]];
-          if (ss.mFontSize) ss.mFontSize.mParamValues = [[0, fontSize]];
-          if (ss.mFillColor) ss.mFillColor.mParamValues = [[0, hexToRgbInt(fillHex, 0xffffff)]];
-          if (ss.mFillVisible) ss.mFillVisible.mParamValues = [[0, true]];
-          if (ss.mFillOverStroke) ss.mFillOverStroke.mParamValues = [[0, true]];
-          if (strokeWidth > 0) {
-            if (ss.mStrokeVisible) ss.mStrokeVisible.mParamValues = [[0, true]];
-            if (ss.mStrokeColor) ss.mStrokeColor.mParamValues = [[0, hexToRgbInt(strokeHex, 0x000000)]];
-            ss.mStrokeWidth = { mParamValues: [[0, strokeWidth]] };
-          }
-          ss.mText = mTextValue;
-          if (isFinite(Number(styleItem.alignment))) tp.mAlignment = Number(styleItem.alignment);
+    INSTANCE_NAME_RE.lastIndex = 0;
+    while ((m = INSTANCE_NAME_RE.exec(xml)) !== null) {
+      slots.push({ start: m.index, end: m.index + m[0].length, kind: 'instanceName' });
+    }
 
-          var u16 = Buffer.from(JSON.stringify(data), 'utf16le');
-          var hdr = Buffer.alloc(8);
-          hdr.writeUInt32LE(u16.length, 0);
-          hdr.writeUInt32LE(0, 4);
-          var packed = Buffer.concat([hdr, u16]);
-          var prefixHash = oldHash.slice(0, 28) || '4de5f4ac-52e0-27f0-bff8-d62c';
-          var lenSuffix = (packed.length + 12).toString(16).padStart(8, '0');
-          return p1 + prefixHash + lenSuffix + p3 + packed.toString('base64') + '\n\t\t' + p5;
+    UID_TOKEN_RE.lastIndex = 0;
+    while ((m = UID_TOKEN_RE.exec(xml)) !== null) {
+      var uIdx = uidIndexMap[m[0].toLowerCase()];
+      if (uIdx !== undefined) {
+        var inside = false;
+        for (var si = 0; si < slots.length; si++) {
+          if (m.index >= slots[si].start && m.index < slots[si].end) { inside = true; break; }
         }
-      );
+        if (!inside) {
+          slots.push({ start: m.index, end: m.index + m[0].length, kind: 'uid', idx: uIdx });
+        }
+      }
+    }
 
-      xml = xml.replace(/<InstanceName>[^<]*<\/InstanceName>/, '<InstanceName>' + instanceLabel + '</InstanceName>');
+    slots.sort(function (a, b) { return a.start - b.start; });
+    var segments = [];
+    var pos = 0;
+    for (var k = 0; k < slots.length; k++) {
+      var sl = slots[k];
+      if (sl.start > pos) segments.push(xml.slice(pos, sl.start));
+      segments.push(sl);
+      pos = sl.end;
+    }
+    if (pos < xml.length) segments.push(xml.slice(pos));
 
-      // Center internal Text Position accurately so extension Upper/Middle/Lower alignment stays exact.
-      xml = xml.replace(/(<Name>Position<\/Name>[\s\S]*?<StartKeyframe>[^,]*,)([^<]*)(<\/StartKeyframe>)/,
-        '$10.5,0.5,0,0,0,0,0,0,0,5,4,0,0,0,0$3');
+    return {
+      name: part.name,
+      wasGzip: part.wasGzip,
+      segments: segments
+    };
+  }
 
-      var xmlBuf = Buffer.from(xml, 'utf8');
-      outInner.push({ name: part.name, data: part.wasGzip ? zlib.gzipSync(xmlBuf) : xmlBuf, compress: true });
+  function renderCompiledPrgraphic(compiledParts, mTextValue, instanceTag, uidValues) {
+    var outInner = [];
+    for (var ni = 0; ni < compiledParts.length; ni++) {
+      var part = compiledParts[ni];
+      var segs = part.segments;
+      var chunks = new Array(segs.length);
+      for (var si = 0; si < segs.length; si++) {
+        var seg = segs[si];
+        if (typeof seg === 'string') {
+          chunks[si] = seg;
+        } else if (seg.kind === 'uid') {
+          chunks[si] = uidValues[seg.idx];
+        } else if (seg.kind === 'instanceName') {
+          chunks[si] = instanceTag;
+        } else {
+          seg.baseData.mTextParam.mStyleSheet.mText = mTextValue;
+          var u16 = Buffer.from(JSON.stringify(seg.baseData), 'utf16le');
+          var packed = Buffer.allocUnsafe(8 + u16.length);
+          packed.writeUInt32LE(u16.length, 0);
+          packed.writeUInt32LE(0, 4);
+          u16.copy(packed, 8);
+          var lenSuffix = (packed.length + 12).toString(16).padStart(8, '0');
+          chunks[si] = seg.openTag + seg.prefixHash + lenSuffix + seg.midTag +
+            packed.toString('base64') + '\n\t\t' + seg.endTag;
+        }
+      }
+      var xmlBuf = Buffer.from(chunks.join(''), 'utf8');
+      outInner.push({
+        name: part.name,
+        data: part.wasGzip ? zlib.gzipSync(xmlBuf, { level: 1 }) : xmlBuf,
+        compress: true,
+        level: 1
+      });
     }
     return writeZip(outInner);
+  }
+
+  function getCompiledStyleTemplate(basePath, styleItem, stylePrefixKey) {
+    var fullCacheKey = basePath + '|' + stylePrefixKey;
+    if (compiledStyleCache && compiledStyleCache.fullKey === fullCacheKey) {
+      return compiledStyleCache;
+    }
+
+    var tpl = loadBaseTemplate(basePath);
+    if (!tpl.def) throw new Error('Missing definition.json inside base template.');
+
+    var def = JSON.parse(JSON.stringify(tpl.def));
+    var uidSet = {};
+    if (def.sourceInfoLocalized && typeof def.sourceInfoLocalized === 'object') {
+      Object.keys(def.sourceInfoLocalized).forEach(function (loc) {
+        var info = def.sourceInfoLocalized[loc];
+        if (info && info.id) uidSet[String(info.id).toLowerCase()] = String(info.id);
+      });
+    }
+    var prgNames = Object.keys(tpl.prgraphics);
+    for (var pi = 0; pi < prgNames.length; pi++) {
+      var parts = tpl.prgraphics[prgNames[pi]];
+      for (var pj = 0; pj < parts.length; pj++) {
+        collectPrgraphicInstanceUids(parts[pj].xml, uidSet);
+      }
+    }
+
+    var uidKeys = Object.keys(uidSet);
+    var uidIndexMap = {};
+    for (var ui = 0; ui < uidKeys.length; ui++) uidIndexMap[uidKeys[ui]] = ui;
+
+    var sourceLocUidIdx = {};
+    if (def.sourceInfoLocalized && typeof def.sourceInfoLocalized === 'object') {
+      Object.keys(def.sourceInfoLocalized).forEach(function (loc) {
+        var info = def.sourceInfoLocalized[loc];
+        if (info && info.id) {
+          var lIdx = uidIndexMap[String(info.id).toLowerCase()];
+          if (lIdx !== undefined) sourceLocUidIdx[loc] = lIdx;
+        }
+      });
+    }
+
+    if (Array.isArray(def.clientControls) && def.clientControls[0]) {
+      def.clientControls[0].fonteditinfo = {
+        capPropFontEdit: true,
+        capPropFontFauxStyleEdit: true,
+        capPropFontSizeEdit: true,
+        fontEditValue: styleItem.fontName || '',
+        fontFSAllCapsValue: false,
+        fontFSBoldValue: /Bold/i.test(styleItem.fontName || ''),
+        fontFSItalicValue: /Italic|Oblique/i.test(styleItem.fontName || ''),
+        fontFSSmallCapsValue: false,
+        fontSizeEditValue: Number(styleItem.fontSize || 92)
+      };
+    }
+    if (styleItem.fontName) {
+      def.usedFontsLocalized = { en_US: [styleItem.fontName] };
+    }
+
+    var compiledPrgraphics = [];
+    for (var gi = 0; gi < prgNames.length; gi++) {
+      var gn = prgNames[gi];
+      var srcParts = tpl.prgraphics[gn];
+      var cParts = [];
+      for (var sj = 0; sj < srcParts.length; sj++) {
+        cParts.push(compileStylePart(srcParts[sj], styleItem, uidIndexMap));
+      }
+      compiledPrgraphics.push({ name: gn, parts: cParts });
+    }
+
+    var thumbEntries = Object.keys(tpl.thumbs).map(function (tn) {
+      var rawThumb = tpl.thumbs[tn];
+      var preDeflated = rawThumb.length > 64 ? zlib.deflateRawSync(rawThumb, { level: 1 }) : null;
+      return {
+        name: tn,
+        data: rawThumb,
+        preDeflated: preDeflated,
+        crc: crc32(rawThumb),
+        compress: true
+      };
+    });
+
+    compiledStyleCache = {
+      fullKey: fullCacheKey,
+      defJsonTemplate: JSON.stringify(def),
+      uidCount: uidKeys.length,
+      sourceLocUidIdx: sourceLocUidIdx,
+      compiledPrgraphics: compiledPrgraphics,
+      thumbEntries: thumbEntries
+    };
+    return compiledStyleCache;
+  }
+
+  function stylePrefixForItem(styleItem, stStat) {
+    return [
+      'style-mogrt-v4',
+      path.resolve(styleItem.path).toLowerCase(),
+      stStat.size,
+      Math.round(stStat.mtimeMs),
+      styleItem.fontName || '',
+      styleItem.fillHex || '',
+      styleItem.strokeHex || '',
+      styleItem.strokeWidth || 0,
+      styleItem.fontSize || 92,
+      isFinite(Number(styleItem.alignment)) ? Number(styleItem.alignment) : 2
+    ].join('|');
+  }
+
+  function hasValidCachedMogrt(outPath) {
+    try {
+      return fs.existsSync(outPath) && fs.statSync(outPath).size > 200;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function sanitizeXmlLabel(text) {
+    var clean = String(text || '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, '')
+      .trim()
+      .slice(0, 64);
+    if (clean.length && clean.charCodeAt(clean.length - 1) >= 0xD800 && clean.charCodeAt(clean.length - 1) <= 0xDBFF) {
+      clean = clean.slice(0, -1);
+    }
+    return clean || 'Caption';
+  }
+
+  function buildOneStyleMogrtFromCompiled(compiled, styleItem, prefixKey, rawText) {
+    var cleanSnippet = rawText.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28);
+    var keyRaw = prefixKey + '|' + rawText;
+    var keyHash = crypto.createHash('sha1').update(keyRaw).digest('hex');
+    var outPath = path.join(STYLE_CACHE_DIR, keyHash.slice(0, 20) + '.mogrt');
+
+    if (!hasValidCachedMogrt(outPath)) {
+      var outFiles = [];
+      var capsuleId = deriveGuid(keyRaw + '|capsule');
+      var uidValues = new Array(compiled.uidCount);
+      for (var u = 0; u < compiled.uidCount; u++) {
+        uidValues[u] = deriveGuid(keyRaw + '|uid|' + u);
+      }
+
+      var def = JSON.parse(compiled.defJsonTemplate);
+      def.capsuleID = capsuleId;
+      def.capsuleName = (styleItem.name || 'Text Style') + (cleanSnippet ? (' · ' + cleanSnippet) : '');
+      def.capsuleNameLocalized = { strDB: [{ localeString: 'en_US', str: def.capsuleName }] };
+      if (def.sourceInfoLocalized && typeof def.sourceInfoLocalized === 'object') {
+        var locKeys = Object.keys(compiled.sourceLocUidIdx);
+        for (var li = 0; li < locKeys.length; li++) {
+          var loc = locKeys[li];
+          if (def.sourceInfoLocalized[loc]) {
+            def.sourceInfoLocalized[loc].id = uidValues[compiled.sourceLocUidIdx[loc]];
+          }
+        }
+      }
+      if (Array.isArray(def.clientControls) && def.clientControls[0]) {
+        def.clientControls[0].value = { strDB: [{ localeString: 'en_US', str: rawText }] };
+      }
+
+      outFiles.push({
+        name: 'definition.json',
+        data: Buffer.from(JSON.stringify(def), 'utf8'),
+        compress: true,
+        level: 1
+      });
+
+      var mTextValue = rawText.replace(/\r\n?/g, '\r').replace(/\n/g, '\r');
+      if (!mTextValue.length) mTextValue = ' ';
+      var instanceTag = '<InstanceName>' + encodeXmlEntities(sanitizeXmlLabel(rawText)) + '</InstanceName>';
+
+      for (var gi = 0; gi < compiled.compiledPrgraphics.length; gi++) {
+        var cg = compiled.compiledPrgraphics[gi];
+        outFiles.push({
+          name: cg.name,
+          data: renderCompiledPrgraphic(cg.parts, mTextValue, instanceTag, uidValues),
+          compress: true,
+          level: 1
+        });
+      }
+      for (var ti = 0; ti < compiled.thumbEntries.length; ti++) {
+        outFiles.push(compiled.thumbEntries[ti]);
+      }
+
+      var zipBuf = writeZip(outFiles);
+      var tmpPath = outPath + '.tmp';
+      fs.writeFileSync(tmpPath, zipBuf);
+      fs.renameSync(tmpPath, outPath);
+    }
+
+    return {
+      ok: true,
+      path: outPath,
+      item: {
+        kind: 'mogrt',
+        path: outPath,
+        fileName: path.basename(outPath),
+        name: styleItem.name || 'Text Style',
+        authorApp: 'Premiere',
+        source: 'custom',
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        textFields: [{ index: 0, id: '3', name: 'TextLayer', sample: rawText }],
+        usedEffects: []
+      }
+    };
   }
 
   /** Builds a cached Premiere-native Text .mogrt styled from a .prtextstyle preset with optional baked caption text. */
@@ -868,121 +1141,48 @@ var Mogrt = (function () {
     }
 
     var rawText = (opts.text !== undefined && opts.text !== null) ? String(opts.text) : 'Caption';
-    var cleanSnippet = rawText.replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 28);
+    try {
+      var stStat = fs.statSync(styleItem.path);
+      var prefixKey = stylePrefixForItem(styleItem, stStat);
+      var compiled = getCompiledStyleTemplate(basePath, styleItem, prefixKey);
+      return buildOneStyleMogrtFromCompiled(compiled, styleItem, prefixKey, rawText);
+    } catch (eBuild) {
+      return { ok: false, error: 'Could not prepare timeline template for text style: ' + eBuild.message };
+    }
+  }
+
+  /** Builds a batch of cached per-cue .mogrt files while loading and compiling the template once. */
+  function buildStyleMogrtBatch(styleItem, texts, opts) {
+    opts = opts || {};
+    ensureDirs();
+    if (!styleItem || !styleItem.path || !fs.existsSync(styleItem.path)) {
+      return { ok: false, error: 'Selected .prtextstyle file was not found.' };
+    }
+    var basePath = opts.baseMogrtPath || findBasicTitleMogrt(opts.appPath);
+    if (!basePath || !fs.existsSync(basePath)) {
+      return { ok: false, error: 'Premiere built-in "Basic Title.mogrt" was not found to wrap the text style.' };
+    }
 
     try {
       var stStat = fs.statSync(styleItem.path);
-      var keyRaw = [
-        'style-mogrt-v2',
-        path.resolve(styleItem.path).toLowerCase(),
-        stStat.size,
-        Math.round(stStat.mtimeMs),
-        styleItem.fontName || '',
-        styleItem.fillHex || '',
-        styleItem.strokeHex || '',
-        styleItem.strokeWidth || 0,
-        styleItem.fontSize || 92,
-        isFinite(Number(styleItem.alignment)) ? Number(styleItem.alignment) : 2,
-        rawText
-      ].join('|');
-      var keyHash = crypto.createHash('sha1').update(keyRaw).digest('hex');
-      var outPath = path.join(STYLE_CACHE_DIR, keyHash.slice(0, 20) + '.mogrt');
-
-      if (!fs.existsSync(outPath)) {
-        var tpl = loadBaseTemplate(basePath);
-        if (!tpl.def) throw new Error('Missing definition.json inside base template.');
-
-        var outFiles = [];
-        var capsuleId = deriveGuid(keyRaw + '|capsule');
-        var def = JSON.parse(JSON.stringify(tpl.def));
-
-        var uidSet = {};
-        if (def.sourceInfoLocalized && typeof def.sourceInfoLocalized === 'object') {
-          Object.keys(def.sourceInfoLocalized).forEach(function (loc) {
-            var info = def.sourceInfoLocalized[loc];
-            if (info && info.id) uidSet[String(info.id).toLowerCase()] = String(info.id);
-          });
-        }
-        var prgNames = Object.keys(tpl.prgraphics);
-        for (var pi = 0; pi < prgNames.length; pi++) {
-          var parts = tpl.prgraphics[prgNames[pi]];
-          for (var pj = 0; pj < parts.length; pj++) {
-            collectPrgraphicInstanceUids(parts[pj].xml, uidSet);
-          }
-        }
-        var uidMap = {};
-        Object.keys(uidSet).forEach(function (lowerId, idx) {
-          uidMap[uidSet[lowerId]] = deriveGuid(keyRaw + '|uid|' + idx);
-        });
-
-        def.capsuleID = capsuleId;
-        def.capsuleName = (styleItem.name || 'Text Style') + (cleanSnippet ? (' · ' + cleanSnippet) : '');
-        def.capsuleNameLocalized = { strDB: [{ localeString: 'en_US', str: def.capsuleName }] };
-        if (def.sourceInfoLocalized && typeof def.sourceInfoLocalized === 'object') {
-          Object.keys(def.sourceInfoLocalized).forEach(function (loc) {
-            var info = def.sourceInfoLocalized[loc];
-            if (info && info.id && uidMap[info.id]) info.id = uidMap[info.id];
-          });
-        }
-        if (Array.isArray(def.clientControls) && def.clientControls[0]) {
-          def.clientControls[0].value = { strDB: [{ localeString: 'en_US', str: rawText }] };
-          def.clientControls[0].fonteditinfo = {
-            capPropFontEdit: true,
-            capPropFontFauxStyleEdit: true,
-            capPropFontSizeEdit: true,
-            fontEditValue: styleItem.fontName || '',
-            fontFSAllCapsValue: false,
-            fontFSBoldValue: /Bold/i.test(styleItem.fontName || ''),
-            fontFSItalicValue: /Italic|Oblique/i.test(styleItem.fontName || ''),
-            fontFSSmallCapsValue: false,
-            fontSizeEditValue: Number(styleItem.fontSize || 92)
-          };
-        }
-        if (styleItem.fontName) {
-          def.usedFontsLocalized = { en_US: [styleItem.fontName] };
-        }
-        outFiles.push({ name: 'definition.json', data: Buffer.from(JSON.stringify(def), 'utf8'), compress: true });
-
-        for (var gi = 0; gi < prgNames.length; gi++) {
-          var gn = prgNames[gi];
-          outFiles.push({
-            name: gn,
-            data: patchPrgraphicParts(tpl.prgraphics[gn], styleItem, rawText, uidMap),
-            compress: true
-          });
-        }
-        Object.keys(tpl.thumbs).forEach(function (tn) {
-          outFiles.push({ name: tn, data: tpl.thumbs[tn], compress: true });
-        });
-
-        fs.writeFileSync(outPath, writeZip(outFiles));
+      var prefixKey = stylePrefixForItem(styleItem, stStat);
+      var compiled = getCompiledStyleTemplate(basePath, styleItem, prefixKey);
+      var list = Array.isArray(texts) ? texts : [];
+      var paths = new Array(list.length);
+      for (var i = 0; i < list.length; i++) {
+        var rawText = (list[i] !== undefined && list[i] !== null) ? String(list[i]) : 'Caption';
+        paths[i] = buildOneStyleMogrtFromCompiled(compiled, styleItem, prefixKey, rawText).path;
       }
-
-      return {
-        ok: true,
-        path: outPath,
-        item: {
-          kind: 'mogrt',
-          path: outPath,
-          fileName: path.basename(outPath),
-          name: styleItem.name || 'Text Style',
-          authorApp: 'Premiere',
-          source: 'custom',
-          sourceWidth: 1920,
-          sourceHeight: 1080,
-          textFields: [{ index: 0, id: '3', name: 'TextLayer', sample: rawText }],
-          usedEffects: []
-        }
-      };
-    } catch (eBuild) {
-      return { ok: false, error: 'Could not prepare timeline template for text style: ' + eBuild.message };
+      return { ok: true, paths: paths };
+    } catch (eBatch) {
+      return { ok: false, error: 'Could not prepare timeline templates for text style: ' + eBatch.message };
     }
   }
 
   /* ------------------------------------------------------ custom library */
 
   function pruneStyleCache(maxFiles) {
-    var cap = maxFiles || 80;
+    var cap = maxFiles || 250;
     try {
       var names = fs.readdirSync(STYLE_CACHE_DIR);
       if (!names || names.length <= cap) return;
@@ -1005,7 +1205,7 @@ var Mogrt = (function () {
 
   function scanLibrary() {
     ensureDirs();
-    pruneStyleCache(80);
+    pruneStyleCache(250);
     var list = [];
     var files = [];
 
@@ -1205,6 +1405,7 @@ var Mogrt = (function () {
     importStyle: importStyle,
     attachStylePreview: attachStylePreview,
     buildStyleMogrt: buildStyleMogrt,
+    buildStyleMogrtBatch: buildStyleMogrtBatch,
     clearCache: clearCache,
     removeCustom: removeCustom
   };
